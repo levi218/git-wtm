@@ -1,0 +1,8 @@
+<Project>
+  <Target Name="WtmRelocate" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_WtmTouch Include="$(IntermediateOutputPath)$(MSBuildProjectFile).CoreCompileInputs.cache;$(GeneratedMSBuildEditorConfigFile)"/>
+    </ItemGroup>
+    <Touch Files="@(_WtmTouch)" Time="2001-01-01T00:00:00" ContinueOnError="true" Condition="Exists('%(FullPath)')"/>
+  </Target>
+</Project>

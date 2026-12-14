@@ -1,0 +1,237 @@
+mod common;
+use common::*;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Payloads have the fields of the Claude Code hooks reference.
+fn payload(event: &str, cwd: &Path, extra: Value) -> Value {
+    let mut v = json!({ "session_id": "s-1", "transcript_path": "C:\\Users\\x\\.claude\\projects\\p\\s-1.jsonl", "cwd": cwd, "hook_event_name": event });
+    v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    v
+}
+fn path_of(o: &std::process::Output) -> PathBuf {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let s = String::from_utf8(o.stdout.clone()).unwrap();
+    PathBuf::from(s.lines().last().expect("a path on stdout"))
+}
+
+#[test]
+fn hook_create_remove() {
+    let e = Env::new("hooks");
+    e.stop(); // The hook has to start the daemon itself, and still return: the daemon must not keep its pipes open.
+    let t = Instant::now();
+    let w = path_of(&e.hook("create", payload("WorktreeCreate", &e.repo, json!({ "name": "bold-oak-a3f2" }))));
+    assert!(t.elapsed() < Duration::from_secs(30), "the hook hung");
+    assert!(w.is_absolute() && w.join("bin/out.bin").exists());
+    assert_eq!(git(&w, &["branch", "--show-current"]), "worktree-bold-oak-a3f2");
+    let again = path_of(&e.hook("create", payload("WorktreeCreate", &e.repo.join("src"), json!({ "name": "bold-oak-a3f2" }))));
+    assert_eq!(w, again, "asking twice returns the same worktree");
+    write(w.join("wip.txt"), "wip");
+    let o = e.hook("remove", payload("WorktreeRemove", &e.repo, json!({ "worktree_path": w })));
+    assert!(o.status.success() && !w.exists(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(e.json(&["trash", "list"])[0]["name"], "bold-oak-a3f2");
+    e.check_consistent();
+}
+
+#[test]
+fn session_end_lets_gc_collect() {
+    let e = Env::new("session");
+    let w = path_of(&e.hook("create", payload("WorktreeCreate", &e.repo, json!({ "name": "s" }))));
+    let mine = e.create(&["mine"]);
+    let end = |why: &str, cwd: &Path| assert!(e.hook("session-end", payload("SessionEnd", cwd, json!({ "reason": why }))).status.success());
+    end("clear", &w);
+    end("resume", &w);
+    e.hours_later(2.0);
+    e.ok(&["gc"]);
+    assert!(w.exists(), "/clear and /resume don't end the work");
+    end("prompt_input_exit", &w);
+    end("prompt_input_exit", &mine);
+    e.ok(&["gc"]);
+    assert!(w.exists(), "there is a grace period");
+    e.hours_later(3.1);
+    e.ok(&["gc"]);
+    assert!(!w.exists());
+    assert_eq!(e.names(), ["mine"], "a worktree a person made isn't tied to the session");
+}
+
+#[test]
+fn a_resumed_session_keeps_its_worktree() {
+    let e = Env::new("resumed");
+    let p = payload("WorktreeCreate", &e.repo, json!({ "name": "s" }));
+    let w = path_of(&e.hook("create", p.clone()));
+    e.hook("session-end", payload("SessionEnd", &w, json!({ "reason": "other" })));
+    e.hook("create", p);
+    e.hours_later(2.0);
+    e.ok(&["gc"]);
+    assert!(w.exists());
+}
+
+#[test]
+fn other_repos_work_as_before() {
+    let e = Env::bare("plain", 200 * MB);
+    small_repo(&e.repo, 1);
+    let w = path_of(&e.hook("create", payload("WorktreeCreate", &e.repo, json!({ "name": "x" }))));
+    assert_eq!(wtm_core::cow::path_key(&w), wtm_core::cow::path_key(&e.repo.join(".claude/worktrees/x")));
+    assert_eq!(git(&w, &["branch", "--show-current"]), "worktree-x");
+    assert!(e.hook("remove", payload("WorktreeRemove", &e.repo, json!({ "worktree_path": w }))).status.success());
+    assert!(!w.exists());
+    // It must not delete something Claude didn't make.
+    let own = e.dir.join("own");
+    git(&e.repo, &["worktree", "add", "-q", own.to_str().unwrap()]);
+    assert!(!e.hook("remove", payload("WorktreeRemove", &e.repo, json!({ "worktree_path": own }))).status.success());
+    assert!(own.exists());
+}
+
+#[test]
+fn bad_hook_input_fails_cleanly() {
+    let e = Env::new("badhook");
+    for p in [json!({}), json!([]), payload("WorktreeCreate", &e.repo, json!({ "name": "..\\.." }))] {
+        let o = e.hook("create", p);
+        assert!(!o.status.success() && o.stdout.is_empty());
+    }
+}
+
+#[test]
+fn install_merges_and_uninstall_restores() {
+    let e = Env::bare("install", 10 * MB);
+    let f = e.home.join("claude-settings.json");
+    let before = json!({ "model": "x", "hooks": {
+        "SessionEnd": [{ "matcher": "clear", "hooks": [{ "type": "command", "command": "echo bye" }] }],
+        "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "check" }] }] } });
+    std::fs::write(&f, before.to_string()).unwrap();
+    let read = || serde_json::from_slice::<Value>(&std::fs::read(&f).unwrap()).unwrap();
+    e.ok(&["install", "claude"]);
+    e.ok(&["install", "claude"]);
+    let v = read();
+    assert_eq!(v["hooks"]["SessionEnd"].as_array().unwrap().len(), 2, "installing twice adds it once");
+    assert_eq!(v["hooks"]["WorktreeCreate"][0]["hooks"][0]["args"], json!(["hook", "claude", "create"]));
+    assert_eq!(v["model"], "x");
+    assert_eq!(v["env"]["MSBUILDDISABLENODEREUSE"], "1");
+    e.ok(&["uninstall", "claude"]);
+    assert_eq!(read(), before);
+    // A value the user set stays theirs.
+    std::fs::write(&f, r#"{"env":{"MSBUILDDISABLENODEREUSE":"1","A":"b"}}"#).unwrap();
+    e.ok(&["install", "claude"]);
+    e.ok(&["uninstall", "claude"]);
+    assert_eq!(read(), json!({ "env": { "MSBUILDDISABLENODEREUSE": "1", "A": "b" } }));
+    // Someone else's create hook, and a broken file, are both left alone.
+    for bad in [json!({ "hooks": { "WorktreeCreate": [{ "hooks": [{ "type": "command", "command": "mine" }] }] } }).to_string(), "{ not json".into()] {
+        std::fs::write(&f, &bad).unwrap();
+        e.err(&["install", "claude"]);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), bad);
+    }
+}
+
+/// A repo on NTFS with everything setup has to carry over.
+fn messy_source(e: &Env) -> PathBuf {
+    let base = std::env::temp_dir().join("wtm-tests").join(e.dir.file_name().unwrap());
+    let _ = wtm_core::cow::remove_tree(&base);
+    let src = base.join("shop");
+    small_repo(&src, 2);
+    git(&src, &["branch", "release/2.0"]);
+    write(src.join("src/m0/f0.txt"), "stashed");
+    git(&src, &["stash", "-q"]);
+    git(&src, &["worktree", "add", "-q", "-b", "side", base.join("side").to_str().unwrap()]);
+    write(base.join("side/src/m1/f1.txt"), "side edit");
+    write(base.join("side/extra.txt"), "side extra");
+    write(src.join("src/m2/f2.txt"), "uncommitted");
+    write(src.join("todo.txt"), "untracked");
+    src
+}
+fn fingerprint(d: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    // git refreshes its index when it looks at a repo; that isn't a change of content.
+    let mut v: Vec<_> = wtm_core::cow::walk_files(d).into_iter().map(|f| f.0).filter(|p| p.file_name().unwrap() != "index").map(|p| (p.clone(), std::fs::read(&p).unwrap())).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn setup_then_undo_then_resume_then_finalize() {
+    let mut e = Env::bare("setup", 600 * MB);
+    let src = messy_source(&e);
+    let side = src.with_file_name("side");
+    let before = (fingerprint(&src), fingerprint(&side));
+    let (srcs, sides, roots) = (src.to_str().unwrap().to_string(), side.to_str().unwrap().to_string(), e.root.to_str().unwrap().to_string());
+    let args = ["setup", &srcs, "--root", &roots, "--golden", "release/2.0", "--migrate", &sides, "--yes"];
+
+    let mut dry = args.to_vec();
+    dry.push("--dry-run");
+    let out = e.ok(&dry);
+    assert!(out.contains("Make the golden of release/2.0") && out.contains("Bring along"), "{out}");
+    assert!(out.contains("Quota for its worktrees: 10 GB (suggested"), "{out}");
+    assert!(e.ok(&[&dry[..], &["--quota-gb", "90000"]].concat()).contains("more than the"), "a quota the drive can't hold gets a warning");
+    let dest = e.dir.join("shop");
+    assert!(!dest.exists(), "a dry run changes nothing");
+    assert!(e.err(&args[..args.len() - 1]).contains("not approved"));
+
+    println!("{}", e.ok(&[&args[..], &["--quota-gb", "12.5"]].concat()));
+    assert_eq!(e.json(&["repo", "list"])[0]["repo"]["settings"]["quota_gb"], json!(12.5));
+    assert_eq!(std::fs::read_to_string(dest.join("src/m2/f2.txt")).unwrap(), "uncommitted");
+    assert!(git(&dest, &["stash", "list"]).contains("stash@{0}"));
+    let w = e.worktrees();
+    let wp = PathBuf::from(w.iter().find(|w| w["name"] == "side").unwrap()["path"].as_str().unwrap());
+    assert_eq!(git(&wp, &["branch", "--show-current"]), "side");
+    assert_eq!(std::fs::read_to_string(wp.join("src/m1/f1.txt")).unwrap(), "side edit");
+    assert_eq!(std::fs::read_to_string(wp.join("extra.txt")).unwrap(), "side extra");
+    assert!(std::fs::read_to_string(e.home.join("claude-settings.json")).unwrap().contains("WorktreeCreate"));
+    assert!(before == (fingerprint(&src), fingerprint(&side)), "the original is untouched");
+    e.check_consistent();
+
+    // New work in the copy blocks undo.
+    write(dest.join("new-work.txt"), "x");
+    assert!(e.err(&["setup", &srcs, "--undo"]).contains("new-work.txt"));
+    std::fs::remove_file(dest.join("new-work.txt")).unwrap();
+    e.ok(&["setup", &srcs, "--undo"]);
+    assert!(!dest.exists());
+    assert_eq!(e.json(&["repo", "list"]), json!([]));
+    assert!(!std::fs::read_to_string(e.home.join("claude-settings.json")).unwrap().contains("wtm"));
+    assert!(before == (fingerprint(&src), fingerprint(&side)), "the original is untouched by undo");
+
+    // Crash in the middle, then run the same command again.
+    e.stop();
+    e.fail = Some("setup-golden:release/2.0".into());
+    e.err(&args);
+    e.fail = None;
+    let out = e.ok(&args);
+    assert!(out.contains("done earlier"), "{out}");
+    assert_eq!(e.json(&["repo", "list"])[0]["repo"]["settings"]["quota_gb"], json!(10.0), "the suggestion is stored");
+    e.check_consistent();
+    e.ok(&["setup", &srcs, "--finalize", "--rename-old"]);
+    assert!(!src.exists() && src.with_file_name("shop.wtm-backup").exists() && dest.exists());
+    wtm_core::cow::remove_tree(src.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn the_quota_is_suggested_from_the_build_output() {
+    let e = Env::bare("advice", 100 * MB);
+    small_repo(&e.repo, 1);
+    // 3 GB on paper: a sparse file takes no space.
+    let big = e.repo.join("bin/big.bin");
+    write(big.clone(), "");
+    assert!(std::process::Command::new("fsutil").args(["sparse", "setflag", big.to_str().unwrap()]).status().unwrap().success());
+    std::fs::File::options().write(true).open(&big).unwrap().set_len(3 << 30).unwrap();
+    let setup = ["setup", e.repo.to_str().unwrap(), "--root", e.root.to_str().unwrap(), "--dry-run"];
+    let out = e.ok(&setup);
+    assert!(out.contains("Quota for its worktrees: 15 GB (suggested") && out.contains("takes about 3.0 GB"), "{out}");
+    write(e.repo.join("src/App.sln"), "not a solution, only a name");
+    git(&e.repo, &["add", "src/App.sln"]);
+    assert!(!e.ok(&setup).contains("dotnet build"), "nothing is built unless asked for");
+    assert!(e.ok(&[&setup[..], &["--main", "src/App.sln"]].concat()).contains("dotnet build \"src/App.sln\""));
+    assert!(e.err(&[&setup[..], &["--main", "Other.sln"]].concat()).contains("not a solution"));
+    let out = e.ok(&[&setup[..], &["--quota-gb", "2"]].concat());
+    assert!(out.contains("more than the 2 GB quota"), "{out}");
+}
+
+#[test]
+fn inspection_finds_blockers_and_picks_the_main_checkout() {
+    let e = Env::bare("inspect", 100 * MB);
+    small_repo(&e.repo, 1);
+    git(&e.repo, &["branch", "release/3"]);
+    let i = e.json(&["inspect", e.repo.join("src").to_str().unwrap()]);
+    assert_eq!(wtm_core::cow::path_key(Path::new(i["path"].as_str().unwrap())), wtm_core::cow::path_key(&e.repo));
+    write(e.repo.join(".git/MERGE_HEAD"), git(&e.repo, &["rev-parse", "HEAD"]));
+    let i = e.json(&["inspect"]);
+    assert!(i["checks"].as_array().unwrap().iter().any(|c| c["level"] == "blocker" && c["name"] == "Work in progress"));
+    assert!(e.err(&["setup", "--root", e.root.to_str().unwrap(), "--yes"]).contains("Work in progress"));
+}

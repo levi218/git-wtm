@@ -1,0 +1,13 @@
+[package]
+name = "wtm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wtm-core = { path = "../core" }
+anyhow.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+wtm-core = { path = "../core" }

@@ -1,0 +1,82 @@
+# wtm: ready-built git worktrees for coding agents
+
+wtm keeps one fully built checkout per long-lived branch (a *golden*) on a Windows Dev Drive. Each
+new worktree is a block clone of it: unchanged files share their disk space, and the build output
+is already there. A background process removes old worktrees within a disk quota.
+
+This is the MVP: Windows 11 and Claude Code.
+
+## Start
+
+1. Put `wtm.exe` and `wtm-tray.exe` in one folder that stays where it is, for example `C:\Tools\wtm`.
+2. Start `wtm-tray.exe` and choose **Add repo**. The wizard inspects the repo, shows every command it
+   would run, and changes nothing until you press **Start**. Creating a Dev Drive asks for admin
+   rights once. Your original folder isn't changed.
+3. Use the copy on the Dev Drive from then on. `claude --worktree <name>` now gets its worktree from wtm.
+
+The programs aren't signed, so Windows may warn about them.
+
+## Everyday commands
+
+| | |
+|---|---|
+| `wtm create fix-login` | make a worktree and print its path |
+| `wtm remove fix-login` | stop what runs in it, keep uncommitted work in the trash, delete it |
+| `wtm status` | repos, goldens, worktrees, and what each one really costs |
+| `wtm pin` / `wtm unpin` | never / again remove a worktree automatically |
+| `wtm gc --dry-run` | show what housekeeping would remove, and why |
+| `wtm trash list`, `wtm trash restore <id>` | get uncommitted work back |
+| `wtm golden refresh <repo>` | rebuild a golden at the newest commit |
+| `wtm drive status`, `wtm drive compact` | size of the Dev Drive's file; give unused space back |
+| `wtm install claude`, `wtm uninstall claude` | the hooks in `~/.claude/settings.json` |
+
+Add `--json` for scripts.
+
+## What is removed, and when
+
+Worktrees are removed when their Claude session ended over an hour ago, when their branch is merged,
+after 48 idle hours, or (least recently used first) when their repo is over its quota or the drive's free
+space runs out.
+Pinned worktrees, worktrees with a running program, and recently used ones stay. Uncommitted work
+is archived for 14 days first, and branches with new commits stay in the repo.
+
+Each repo has its own quota: the space its worktrees may use for files they don't share with a golden,
+mostly rebuilt output. The wizard suggests room for five worktrees that rebuild everything, or what the
+drive has left after the copy, the goldens and the other repos' quotas. Goldens and the trash aren't
+counted. Change it in the repo's settings or with `wtm repo quota <repo> <GB>`.
+
+The archive holds what git can't give back: changes to tracked files, new files and commits on no branch.
+Files git ignores, such as build output or a local `.env`, are deleted with the worktree.
+
+## The Dev Drive's file
+
+If the Dev Drive is an expandable disk file, Windows never shrinks it by itself. wtm does:
+
+- while you're away, if more than 5 GB can be given back;
+- as soon as nothing uses the Dev Drive, if the drive holding the file has under 10 GB free;
+- with `wtm drive compact`, or **Shrink now** in the app.
+
+The Dev Drive is offline for a short time meanwhile. If any file on it is open, nothing is changed.
+This needs no admin prompt, because setup registers a scheduled task that can do only this. For a
+Dev Drive you already have, run `wtm drive enable-compact <file.vhdx>` once; `wtm drive
+disable-compact` takes the task away again.
+
+## Rules it keeps
+
+- Files that git tracks are never changed or added. Git settings go to `.git/config`.
+- A golden whose `git status` isn't clean is never cloned.
+- The process that asked for a removal, and its parents, are never stopped.
+
+## Good to know
+
+- .NET writes the commit hash into every assembly. A worktree on another commit than its golden
+  therefore compiles everything once. wtm refreshes goldens while you're away to keep this rare, or
+  set the environment variable `IncludeSourceRevisionInInformationalVersion=false`.
+- ReFS can't share the last, partly filled 4 KB block of a file, so a worktree with 20,000 files costs
+  about 80 MB even when nothing is changed.
+- Breakpoints: debug symbols in cloned build output name the golden's folder until a project is
+  rebuilt, unless the repo sets `PathMap`.
+
+## Build and test
+
+Rust (`cargo build --release -p wtm -p wtm-tray`). See [TESTING.md](TESTING.md).
