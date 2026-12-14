@@ -2,6 +2,7 @@
 name = "wtm"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 wtm-core = { path = "../core" }

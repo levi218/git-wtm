@@ -80,3 +80,7 @@ disable-compact` takes the task away again.
 ## Build and test
 
 Rust (`cargo build --release -p wtm -p wtm-tray`). See [TESTING.md](TESTING.md).
+
+## License
+
+[GNU General Public License v3.0](LICENSE) (GPL-3.0-only).
