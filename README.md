@@ -1,12 +1,25 @@
-# wtm
+<p align="center">
+  <img src="docs/images/icon.png" width="96" alt="wtm icon">
+</p>
 
-**Ready-built git worktrees for coding agents, on Windows.**
+<h1 align="center">wtm</h1>
+
+<p align="center">
+  <b>Ready-built git worktrees for coding agents, on Windows.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/levi218/git-wtm/releases/latest"><img src="https://img.shields.io/github/v/release/levi218/git-wtm" alt="Latest release"></a>
+  <a href="https://github.com/levi218/git-wtm/releases"><img src="https://img.shields.io/github/downloads/levi218/git-wtm/total" alt="Downloads"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2011-0078D4" alt="Platform: Windows 11">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/levi218/git-wtm" alt="License: GPL-3.0"></a>
+</p>
 
 When a coding agent starts work in a new git worktree, it usually rebuilds everything first and
 takes a full copy of the repo on disk. wtm (Worktree Manager) gives it a worktree that is already
 built, in seconds, at little disk cost, and cleans up after it.
 
-<!-- screenshot: the app's repo view -->
+![The Worktree Manager app: a repo's worktrees with their own and shared size, and its base checkout](docs/images/repo.png)
 
 ## How it works
 
@@ -34,6 +47,10 @@ built, in seconds, at little disk cost, and cleans up after it.
    your original folder isn't changed.
 3. Work in the copy on the Dev Drive from then on.
 
+<p align="center">
+  <img src="docs/images/wizard.png" width="720" alt="The Add repo wizard listing every command it will run before you press Start">
+</p>
+
 wtm updates itself from GitHub releases. The programs aren't signed, so Windows may warn about them.
 More in [Installation and updates](docs/Installation-and-updates.md).
 
@@ -49,14 +66,6 @@ wtm archive restore <id>      # get archived work back
 ```
 
 Add `--json` for scripts. All commands: [Commands](docs/Commands.md).
-
-## Safety
-
-- Files that git tracks are never changed or added. Git settings go to `.git/config`.
-- Uncommitted work is archived before a worktree is removed; branches with new commits stay.
-- A base checkout whose `git status` isn't clean is never cloned.
-- Worktrees wtm didn't make are never removed automatically.
-- The process that asked for a removal, and its parents, are never stopped.
 
 ## Documentation
 
