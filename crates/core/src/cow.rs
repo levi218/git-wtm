@@ -1,5 +1,5 @@
 //! ReFS block cloning: clone a tree, probe a volume, and measure exclusive bytes.
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
@@ -225,8 +225,8 @@ fn dup_extents(src: &Path, dst: &Path, cluster: u64) -> std::io::Result<()> {
         off += n;
     }
     d.set_times(fs::FileTimes::new().set_modified(m.modified()?).set_accessed(m.accessed()?))?;
-    let mut p = d.metadata()?.permissions();
     if m.permissions().readonly() {
+        let mut p = d.metadata()?.permissions();
         p.set_readonly(true);
         d.set_permissions(p)?;
     }
@@ -238,6 +238,9 @@ pub struct CloneStats {
     pub files: u64,
     pub bytes: u64,
     pub ms: u64,
+    /// Of `ms`, the time the files took, after listing and making the folders.
+    #[serde(default)]
+    pub files_ms: u64,
 }
 
 /// Names to skip. A pattern without a slash matches that name at any depth,
@@ -253,22 +256,33 @@ pub fn excluded(rel: &Path, patterns: &[String]) -> bool {
 
 /// Clone `src` into `dst` (which must not exist), keeping file timestamps. The root .git is left out.
 pub fn clone_tree(src: &Path, dst: &Path, b: Backend, exclude: &[String]) -> Result<CloneStats> {
-    tree(src, dst, b, exclude, true)
+    tree(src, dst, b, exclude, true, &|| false, usize::MAX)
+}
+
+/// Like `clone_tree`, but gives up soon after `stop` turns true.
+pub fn clone_tree_until(src: &Path, dst: &Path, b: Backend, exclude: &[String], stop: &(dyn Fn() -> bool + Sync)) -> Result<CloneStats> {
+    tree(src, dst, b, exclude, true, stop, usize::MAX)
+}
+
+/// Clone only the first `files` files (all folders are made), to time cloning.
+pub fn clone_sample(src: &Path, dst: &Path, b: Backend, exclude: &[String], files: usize) -> Result<CloneStats> {
+    tree(src, dst, b, exclude, true, &|| false, files)
 }
 
 /// Plain copy of everything, .git included, to any volume. Keeps file timestamps.
 pub fn copy_tree(src: &Path, dst: &Path) -> Result<CloneStats> {
-    tree(src, dst, Backend::CopyFile, &[], false)
+    tree(src, dst, Backend::CopyFile, &[], false, &|| false, usize::MAX)
 }
 
-fn tree(src: &Path, dst: &Path, b: Backend, exclude: &[String], skip_git: bool) -> Result<CloneStats> {
+fn tree(src: &Path, dst: &Path, b: Backend, exclude: &[String], skip_git: bool, stop: &(dyn Fn() -> bool + Sync), limit: usize) -> Result<CloneStats> {
     let t0 = std::time::Instant::now();
     let (_, cluster) = volume_info(src)?;
     if dst.exists() {
         bail!("{} already exists", dst.display());
     }
     fs::create_dir_all(dst)?;
-    let mut files: Vec<PathBuf> = vec![];
+    // With the size from the listing: a virus scanner makes every extra open of a file costly.
+    let mut files: Vec<(PathBuf, u64)> = vec![];
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
         for e in fs::read_dir(src.join(&rel)).with_context(|| format!("list {}", rel.display()))? {
@@ -279,25 +293,28 @@ fn tree(src: &Path, dst: &Path, b: Backend, exclude: &[String], skip_git: bool) 
             }
             let ft = e.file_type()?;
             // Comes with the listing, so it costs nothing for the many files that are no links.
-            let link = e.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+            let m = e.metadata()?;
+            let link = m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
             if ft.is_symlink() || ft.is_symlink_dir() || (link && is_junction(&e.path())) {
                 clone_link(&e.path(), &dst.join(&r), src, dst)?;
             } else if ft.is_dir() {
                 fs::create_dir(dst.join(&r))?;
                 stack.push(r);
             } else {
-                files.push(r);
+                files.push((r, m.len()));
             }
         }
     }
+    files.truncate(limit);
+    let t1 = std::time::Instant::now();
     let bytes = AtomicU64::new(0);
-    par_for(&files, |r| {
-        let s = src.join(r);
-        clone_file(&s, &dst.join(r), b, cluster)?;
-        bytes.fetch_add(s.metadata()?.len(), Ordering::Relaxed);
+    par_for(&files, |(r, len)| {
+        ensure!(!stop(), "stopped");
+        clone_file(&src.join(r), &dst.join(r), b, cluster)?;
+        bytes.fetch_add(*len, Ordering::Relaxed);
         Ok(())
     })?;
-    Ok(CloneStats { files: files.len() as u64, bytes: bytes.into_inner(), ms: t0.elapsed().as_millis() as u64 })
+    Ok(CloneStats { files: files.len() as u64, bytes: bytes.into_inner(), ms: t0.elapsed().as_millis() as u64, files_ms: t1.elapsed().as_millis() as u64 })
 }
 
 fn is_junction(p: &Path) -> bool {
@@ -322,11 +339,26 @@ fn clone_link(from: &Path, to: &Path, src: &Path, dst: &Path) -> Result<()> {
     r.with_context(|| format!("symlink {} (needs Windows Developer Mode)", to.display()))
 }
 
+static THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many threads clone files at once; 0 picks one per processor, up to 16.
+/// A virus scanner that makes each file slow, rather than the disk, can need more.
+pub fn set_threads(n: usize) {
+    THREADS.store(n, Ordering::Relaxed);
+}
+
+pub fn threads() -> usize {
+    match THREADS.load(Ordering::Relaxed) {
+        0 => std::thread::available_parallelism().map_or(4, |n| n.get()).min(16),
+        n => n,
+    }
+}
+
 /// Run `f` on every item from several threads; the first error wins.
 pub fn par_for<T: Sync>(items: &[T], f: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
     let next = AtomicUsize::new(0);
     let err = Mutex::new(None);
-    let n = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let n = threads();
     std::thread::scope(|s| {
         for _ in 0..n.min(items.len()) {
             s.spawn(|| {
@@ -433,9 +465,15 @@ pub fn walk_files(root: &Path) -> Vec<(PathBuf, fs::Metadata)> {
 }
 
 pub fn tree_usage(root: &Path) -> Result<Usage> {
-    let (_, cluster) = volume_info(root)?;
-    let (ex, sh) = (AtomicU64::new(0), AtomicU64::new(0));
+    let (fs, cluster) = volume_info(root)?;
     let files = walk_files(root);
+    if !fs.eq_ignore_ascii_case("ReFS") {
+        // Only ReFS shares blocks between files, so elsewhere each file owns all it takes. A tree
+        // wtm didn't make, such as a plain git worktree, can be on any drive.
+        let c = cluster.max(1);
+        return Ok(Usage { exclusive: files.iter().map(|(_, m)| m.len().div_ceil(c) * c).sum(), shared: 0 });
+    }
+    let (ex, sh) = (AtomicU64::new(0), AtomicU64::new(0));
     par_for(&files, |(p, _)| {
         // A file can vanish mid-scan while an agent works; that is not an error.
         if let Ok(u) = file_usage(p, cluster) {

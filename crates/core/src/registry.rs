@@ -31,6 +31,12 @@ pub struct Golden {
     /// Why its build commands failed. Only in the answer to the request that ran them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Commits its branch has that it doesn't. Only in `status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<u64>,
+    /// Ready-made clones waiting for the next worktree. Filled in by status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spares: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,7 +98,7 @@ fn wt(r: &Row) -> rusqlite::Result<Worktree> {
 fn golden(r: &Row) -> rusqlite::Result<Golden> {
     Ok(Golden {
         id: r.get(0)?, repo: r.get(1)?, branch: r.get(2)?, path: PathBuf::from(r.get::<_, String>(3)?),
-        commit: r.get(4)?, state: r.get(5)?, created: r.get(6)?, note: None,
+        commit: r.get(4)?, state: r.get(5)?, created: r.get(6)?, note: None, behind: None, spares: None,
     })
 }
 
@@ -115,7 +121,9 @@ impl Registry {
              CREATE UNIQUE INDEX IF NOT EXISTS live ON worktree(repo, name COLLATE NOCASE) WHERE state <> 'removed';
              CREATE TABLE IF NOT EXISTS trash(id INTEGER PRIMARY KEY, repo TEXT, name TEXT, path TEXT, head TEXT, branch TEXT, created INTEGER);
              CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, time INTEGER, action TEXT, detail TEXT);
-             CREATE TABLE IF NOT EXISTS orphan(path TEXT PRIMARY KEY, seen INTEGER);",
+             CREATE TABLE IF NOT EXISTS orphan(path TEXT PRIMARY KEY, seen INTEGER);
+             CREATE TABLE IF NOT EXISTS metric(id INTEGER PRIMARY KEY, time INTEGER, op TEXT, repo TEXT, subject TEXT, ms INTEGER, ok INTEGER, phases TEXT, detail TEXT);
+             CREATE INDEX IF NOT EXISTS metric_time ON metric(time);",
         )?;
         Ok(Registry(Mutex::new(c)))
     }
@@ -133,6 +141,24 @@ impl Registry {
         let c = self.c();
         let mut q = c.prepare("SELECT time,action,detail FROM log ORDER BY id DESC LIMIT ?")?;
         let v = q.query_map([n], |r| Ok(LogEntry { time: r.get(0)?, action: r.get(1)?, detail: r.get(2)? }))?;
+        Ok(v.collect::<Result<_, _>>()?)
+    }
+
+    pub fn add_metric(&self, m: &crate::metrics::Metric) -> Result<()> {
+        let c = self.c();
+        c.execute("INSERT INTO metric(time,op,repo,subject,ms,ok,phases,detail) VALUES(?,?,?,?,?,?,?,?)",
+            params![m.time, m.op, m.repo, m.subject, m.ms as i64, m.ok, serde_json::to_string(&m.phases)?, m.detail])?;
+        c.execute("DELETE FROM metric WHERE id < (SELECT max(id) FROM metric) - 20000", [])?;
+        Ok(())
+    }
+    /// Newest first.
+    pub fn metrics(&self, since: i64) -> Result<Vec<crate::metrics::Metric>> {
+        let c = self.c();
+        let mut q = c.prepare("SELECT time,op,repo,subject,ms,ok,phases,detail FROM metric WHERE time >= ? ORDER BY id DESC")?;
+        let v = q.query_map([since], |r| Ok(crate::metrics::Metric {
+            time: r.get(0)?, op: r.get(1)?, repo: r.get(2)?, subject: r.get(3)?, ms: r.get::<_, i64>(4)? as u64, ok: r.get(5)?,
+            phases: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(), detail: r.get(7)?,
+        }))?;
         Ok(v.collect::<Result<_, _>>()?)
     }
 

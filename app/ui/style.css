@@ -45,6 +45,7 @@ progress::-webkit-progress-value { background: var(--accent); border-radius: 5px
 progress.full::-webkit-progress-value { background: var(--bad); }
 .alert { margin-top: 10px; color: var(--warn); }
 .alert.error { color: var(--bad); }
+.update { margin-top: 10px; display: flex; align-items: center; gap: 10px; }
 
 #body { flex: 1; display: flex; min-height: 0; }
 #side { width: 230px; flex: none; border-right: 1px solid var(--line); padding: 12px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
@@ -95,3 +96,4 @@ dialog input[type=text] { width: 100%; margin: 4px 0 12px; }
 #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); max-width: 80vw; background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #toast:empty { display: none; }
 @media (max-width: 900px) { .opt { display: none; } #side { width: 180px; } }
+.notes { white-space: pre-wrap; margin-top: 6px; }

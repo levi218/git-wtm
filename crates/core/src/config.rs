@@ -34,6 +34,14 @@ pub struct Config {
     pub host_floor_gb: f64,
     /// Git options set in each enrolled repo.
     pub fsmonitor: bool,
+    /// Install new releases from GitHub by themselves, from the tray app while its window is closed.
+    pub auto_update: bool,
+    /// Ready-made clones kept of each golden, so a new worktree only has to be moved into place.
+    /// Each costs a little space (up to 4 KB a file) and is made again in the background once used.
+    pub spare_worktrees: usize,
+    /// Threads that clone files at once (0 = one per processor, up to 16). With a virus scanner that
+    /// makes each file slow, more can help; `wtm bench` measures it.
+    pub clone_threads: usize,
 }
 
 impl Default for Config {
@@ -43,6 +51,7 @@ impl Default for Config {
             session_grace_minutes: 60.0, evict_grace_minutes: 10.0, trash_days: 14.0,
             orphan_grace_minutes: 60.0, gc_interval_seconds: 60, max_builds: 2,
             refresh_after_commits: 1, disk_file: None, auto_compact: true, host_floor_gb: 10.0, fsmonitor: true,
+            auto_update: true, spare_worktrees: 1, clone_threads: 0,
         }
     }
 }
@@ -75,6 +84,8 @@ impl Config {
             anyhow::ensure!(v.is_finite() && v >= 0.0, "{n} must be zero or more");
         }
         anyhow::ensure!(self.max_builds >= 1, "max_builds must be at least 1");
+        anyhow::ensure!(self.spare_worktrees <= 8, "spare_worktrees can be at most 8");
+        anyhow::ensure!(self.clone_threads <= 256, "clone_threads can be at most 256");
         Ok(())
     }
 }
@@ -92,7 +103,7 @@ pub struct RepoSettings {
     pub adapter: Adapter,
     /// Optional. Run in order in each new golden; a failure is only noted.
     pub build: Vec<String>,
-    /// Run in a new worktree after the adapter.
+    /// Run in a new worktree after checkout.
     pub post_create: Vec<String>,
     /// Left out of clones.
     pub exclude: Vec<String>,

@@ -1,0 +1,74 @@
+# Builds wtm for Windows and attaches it to a release published on GitHub: Releases > Draft a new
+# release, pick or create a tag like v0.2.0 (it must match `version` in Cargo.toml), then Publish.
+# The zip is what `wtm update` and the tray app download: wtm-<version>-win-x64.zip with the folder
+# `wtm` in it. Until it is attached, updaters treat the release as not there yet. Pre-releases are
+# skipped by updates. To build a release's zip again, re-run its job in the Actions tab.
+name: release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name }}
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: The tag matches the version in Cargo.toml
+        id: version
+        run: |
+          $tag = "${{ github.event.release.tag_name }}"
+          $version = $tag.TrimStart('v')
+          $m = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $m) { throw "no version in Cargo.toml" }
+          $cargo = $m.Matches[0].Groups[1].Value
+          if ($cargo -ne $version) { throw "tag $tag doesn't match version $cargo in Cargo.toml" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Test the updater
+        run: cargo test --locked -p wtm-core --lib update
+
+      - name: Build
+        run: cargo build --release --locked -p wtm -p wtm-tray
+
+      - name: Package
+        id: package
+        run: |
+          $name = "wtm-${{ steps.version.outputs.version }}-win-x64.zip"
+          New-Item -ItemType Directory -Force out/wtm | Out-Null
+          Copy-Item target/release/wtm.exe, target/release/wtm-tray.exe, target/release/WebView2Loader.dll, LICENSE, README.md out/wtm/
+          # tar.exe (bsdtar) writes the zip with forward slashes, which is also what unpacks it during updates.
+          Push-Location out
+          & "$env:SystemRoot\System32\tar.exe" -a -cf $name wtm
+          if ($LASTEXITCODE) { throw "tar failed" }
+          & "$env:SystemRoot\System32\tar.exe" -tf $name
+          Pop-Location
+          (Get-FileHash "out/$name" -Algorithm SHA256).Hash.ToLower()
+          "zip=out/$name" >> $env:GITHUB_OUTPUT
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" "${{ steps.package.outputs.zip }}" --clobber --repo "${{ github.repository }}"

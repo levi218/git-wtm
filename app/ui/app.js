@@ -22,6 +22,7 @@ function age(t) {
 }
 
 let S = null;                       // last status from the daemon
+let U = null;                       // what the tray app knows about updates
 let view = { page: 'repo', id: null };
 let wiz = null;
 const working = new Map();          // worktree id -> what is happening to it
@@ -53,8 +54,10 @@ function ask(title, text, button, { input, bad } = {}) {
 
 async function refresh() {
   try { S = await call('status'); } catch (e) { S = { error: String(e), repos: [], trash: [], alerts: [], exclusive: 0, offline: true }; }
+  U = await invoke('update_state', { check: false }).catch(() => null);
   drawTop(); drawSide();
   // Never redraw a page someone is typing in.
+  // Not the activity page: its filter would close under the pointer.
   if (view.page === 'repo' || view.page === 'trash') drawMain();
 }
 
@@ -71,7 +74,17 @@ function drawTop() {
       setUp && h('button', { onclick: cleanUp }, 'Clean up')),
     S.error && setUp && h('p', { class: 'alert error' }, S.error),
     S.offline && h('p', { class: 'alert error' }, S.error),
-    S.alerts.map(a => h('p', { class: 'alert' }, a))));
+    S.alerts.map(a => h('p', { class: 'alert' }, a)),
+    U?.latest && h('p', { class: 'update' }, `wtm ${U.latest.version} is available. `,
+      h('button', { class: 'main', disabled: U.installing, onclick: installUpdate }, U.installing ? 'Updating…' : 'Update and restart'))));
+}
+
+/** The tray app restarts itself when it's done, so this page goes away with it. */
+async function installUpdate() {
+  U.installing = true; drawTop(); if (view.page === 'machine') drawMain();
+  toast('Downloading the update…');
+  try { await invoke('update_install'); } catch (e) { toast(String(e)); }
+  await refresh(); if (view.page === 'machine') drawMain();
 }
 
 const cleanUp = act(async () => {
@@ -92,12 +105,13 @@ function drawSide() {
       h('span', { class: 'repo' }, h('span', null, r.repo.name), h('span', { class: 'quiet num' }, size(r.exclusive))))),
     h('button', { class: 'add', onclick: startWizard }, 'Add repo'),
     h('div', { class: 'push' }),
+    item({ page: 'activity' }, view.page === 'activity', 'Activity'),
     item({ page: 'trash' }, view.page === 'trash', `Trash (${S.trash.length})`),
     item({ page: 'machine' }, view.page === 'machine', 'Machine settings'));
 }
 
 function drawMain() {
-  const pages = { repo: repoPage, trash: trashPage, machine: machinePage, settings: settingsPage, wizard: wizardPage };
+  const pages = { repo: repoPage, activity: activityPage, trash: trashPage, machine: machinePage, settings: settingsPage, wizard: wizardPage };
   const m = $('main'), y = m.scrollTop;
   Promise.resolve(pages[view.page]()).then(c => { m.replaceChildren(...[c].flat(9).filter(x => x != null && x !== false)); m.scrollTop = y; }, e => m.replaceChildren(h('p', { class: 'msg error' }, String(e))));
 }
@@ -113,6 +127,7 @@ function repoPage() {
     h('div', { class: 'head' },
       h('div', null, h('h1', null, repo.name), h('p', { class: 'quiet path' }, repo.path)),
       h('button', { class: 'main', onclick: newWorktree(repo) }, 'New worktree'),
+      h('button', { disabled: working.has('f' + repo.id), onclick: fetchRepo(repo), title: r.fetched ? `Last fetched ${age(r.fetched)} ago`.replace('now ago', 'just now') : 'Never fetched' }, working.get('f' + repo.id) || 'Fetch'),
       h('button', { onclick: () => go({ page: 'settings', id: repo.id }) }, 'Settings')),
     r.quota != null && h('div', { class: 'gauge' },
       h('div', { class: 'gauge-words' }, h('span', null, `${size(r.exclusive)} of the ${size(r.quota)} quota used`),
@@ -122,11 +137,15 @@ function repoPage() {
       h('thead', null, h('tr', null, h('th', null, 'Worktree'), h('th', { class: 'opt' }, 'Made by'), h('th', { class: 'num' }, 'Own size'), h('th', { class: 'num opt' }, 'Shared'), h('th', { class: 'num' }, 'Active'), h('th', null, ''))),
       h('tbody', null, r.worktrees.map(w => row(w))))
       : h('p', { class: 'empty' }, 'No worktrees. Claude Code makes one with claude --worktree, or use New worktree.'),
+    r.strays?.length > 0 && strays(r),
     h('section', null, h('h2', null, 'Goldens'),
+      h('p', { class: 'quiet' }, r.fetched ? `Last fetched ${age(r.fetched)} ago.`.replace('now ago', 'just now') : 'Not fetched yet, so how far behind the goldens are is only known from your own pulls.'),
       h('table', null, h('tbody', null, r.goldens.map(g => h('tr', null,
         h('td', { class: 'name' }, g.branch), h('td', { class: 'path' }, g.commit.slice(0, 10)),
         h('td', { class: 'quiet' }, g.state === 'building' ? 'building…' : `built ${age(g.created)} ago`.replace('now ago', 'just now')),
-        h('td', { class: 'acts' }, h('button', { class: 'plain', disabled: g.state !== 'ready' || working.has('g' + g.id), onclick: refreshGolden(repo, g) }, working.get('g' + g.id) || 'Refresh')))))),
+        h('td', { class: g.behind ? 'warning' : 'quiet' }, g.behind == null ? '' : g.behind ? `${g.behind} commit${g.behind > 1 ? 's' : ''} behind` : 'up to date'),
+        h('td', { class: 'acts' }, h('button', { class: 'plain', disabled: g.state !== 'ready' || working.has('g' + g.id), onclick: refreshGolden(repo, g),
+          title: g.behind ? `${g.branch} has ${g.behind} commit${g.behind > 1 ? 's' : ''} this golden doesn’t` : null }, working.get('g' + g.id) || (g.behind ? `Refresh (${g.behind} behind)` : 'Refresh'))))))),
       !r.goldens.length && h('p', { class: 'quiet' }, 'This repo has no golden yet, so worktrees can’t be made. '),
       h('div', { class: 'buttons' }, h('button', { onclick: addGolden(repo) }, 'Add a golden'))),
   ];
@@ -146,6 +165,36 @@ function row(w) {
       h('button', { class: 'plain', onclick: act(() => call('pin', { id: w.id, on: !w.pinned })) }, w.pinned ? 'Unpin' : 'Pin'),
       h('button', { class: 'plain bad', onclick: removeWorktree(w), 'aria-label': `Delete ${w.name}` }, 'Delete')]));
 }
+
+/** Worktrees git has for the repo that wtm didn't make. */
+function strays(r) {
+  const n = r.strays.length;
+  return h('section', null, h('h2', null, 'Not made by wtm'),
+    h('p', { class: 'msg warning' }, `git has ${n === 1 ? 'a worktree' : n + ' worktrees'} for this repo that wtm didn’t make, for example by Claude Code without wtm’s hooks. `
+      + `${n === 1 ? 'It is a full checkout, not a clone' : 'They are full checkouts, not clones'}, so ${n === 1 ? 'it takes' : 'each takes'} its whole size, and wtm never removes ${n === 1 ? 'it' : 'them'} by itself.`),
+    h('table', null,
+      h('thead', null, h('tr', null, h('th', null, 'Folder'), h('th', { class: 'num' }, 'Size'), h('th', null, ''), h('th', null, ''))),
+      h('tbody', null, r.strays.map(x => {
+        const busy = working.get('s' + x.path);
+        return h('tr', null,
+          h('td', { class: 'name' }, x.path.split('\\').pop(), h('div', { class: 'quiet small path' }, x.path), h('div', { class: 'quiet small' }, x.branch || 'detached HEAD')),
+          h('td', { class: 'num', title: 'What deleting it would free' }, x.exclusive == null ? 'measuring…' : size(x.exclusive)),
+          h('td', { class: 'quiet' }, x.dirty ? 'has changes' : ''),
+          h('td', { class: 'acts' }, busy ? h('span', { class: 'quiet' }, busy)
+            : h('button', { class: 'plain bad', onclick: removeStray(x), 'aria-label': `Delete ${x.path}` }, 'Delete')));
+      }))));
+}
+const removeStray = x => act(async () => {
+  if (!await ask(`Delete ${x.path.split('\\').pop()}?`, `${x.path} goes. Programs running in it are stopped. Uncommitted changes are kept in the trash`
+    + (x.branch ? `, and the branch ${x.branch} stays in the repo.` : '.'), 'Delete', { bad: true })) return;
+  const r = await during('s' + x.path, 'deleting…', () => call('remove_stray', { path: x.path, pid: null }));
+  toast(r.archived ? `${r.name} deleted. Its changes are in the trash.` : `${r.name} deleted.`);
+});
+const fetchRepo = repo => act(async () => {
+  const s = await during('f' + repo.id, 'Fetching…', () => call('fetch', { repo: repo.id }));
+  const gs = s.repos.find(x => x.repo.id === repo.id)?.goldens.filter(g => g.behind) || [];
+  toast(gs.length ? 'Fetched. Behind: ' + gs.map(g => `${g.branch} by ${g.behind}`).join(', ') + '.' : 'Fetched. The goldens are up to date.');
+});
 
 /** Show what is happening to one row while the daemon works. */
 async function during(id, text, fn) {
@@ -233,11 +282,14 @@ async function machinePage() {
   const on = await invoke('hooks', { install: null }).catch(() => false);
   const start = await invoke('autostart', { on: null }).catch(() => null);
   const d = await call('drive_status').catch(() => null);
+  const u = await invoke('update_state', { check: false }).catch(() => null);
   const keys = [['free_floor_gb', 'Keep free (GB)', 'Worktrees are removed when the drive has less than this.'],
     ['idle_hours', 'Idle limit (hours)', 'Unpinned worktrees without activity for this long are removed.'], ['session_grace_minutes', 'After a Claude session ends (minutes)', 'How long its worktree is kept.'],
     ['trash_days', 'Keep trash (days)', 'After this, archived changes are deleted for good.'], ['max_builds', 'Builds at once', 'Shared by all repos.'],
     ...(d ? [['host_floor_gb', 'Shrink the disk file below (GB free)', `When the drive holding ${d.file} has less free, the file is shrunk as soon as nothing uses the Dev Drive.`]] : []),
-    ['refresh_after_commits', 'Refresh goldens after (commits)', 'Done while you’re away. 0 turns it off.']];
+    ['refresh_after_commits', 'Refresh goldens after (commits)', 'Done while you’re away. 0 turns it off.'],
+    ['spare_worktrees', 'Ready-made worktrees', 'Clones of each golden kept ready, so a new worktree takes seconds. 0 turns it off.'],
+    ['clone_threads', 'Clone threads', '0 picks one per processor. With a slow virus scanner more can help; run wtm bench to find out.']];
   const f = Object.fromEntries(keys.map(([k]) => [k, number(c[k])]));
   return [h('div', { class: 'head' }, h('div', null, h('h1', null, 'Machine settings'), c.root && h('p', { class: 'quiet path' }, c.root))),
     h('form', { onsubmit: async e => {
@@ -252,6 +304,17 @@ async function machinePage() {
     start != null && h('section', null, h('h2', null, 'Start with Windows'),
       h('p', { class: 'quiet' }, start ? 'On. wtm starts in the tray when you sign in and keeps housekeeping going.' : 'Off. Housekeeping runs only after wtm or Claude Code was used.'),
       h('div', { class: 'buttons' }, h('button', { onclick: async () => { try { await invoke('autostart', { on: !start }); } catch (e) { toast(String(e)); } drawMain(); } }, start ? 'Don’t start with Windows' : 'Start with Windows'))),
+    u && h('section', null, h('h2', null, 'Updates'),
+      h('p', { class: 'quiet' }, `This is wtm ${u.current}. `
+        + (!u.portable ? 'It runs from a build folder, so it doesn’t update itself.'
+          : u.latest ? `wtm ${u.latest.version} is available.` : u.error ? `Couldn’t look for updates: ${u.error}` : 'It is the newest one wtm knows of.')),
+      u.latest?.notes && h('p', { class: 'quiet small notes' }, u.latest.notes.slice(0, 600)),
+      u.portable && h('p', { class: 'quiet' }, c.auto_update ? 'New releases install by themselves while this window is closed.' : 'New releases are only announced.'),
+      u.portable && h('div', { class: 'buttons' },
+        u.latest ? h('button', { class: 'main', disabled: u.installing, onclick: installUpdate }, u.installing ? 'Updating…' : 'Update and restart')
+          : h('button', { disabled: working.has('check'), onclick: async () => { working.set('check', 1); drawMain(); await invoke('update_state', { check: true }).catch(e => toast(String(e))); working.delete('check'); refresh(); drawMain(); } }, working.has('check') ? 'Looking…' : 'Look now'),
+        h('button', { onclick: async () => { try { await call('set_config', { config: { ...c, auto_update: !c.auto_update } }); } catch (e) { toast(String(e)); } drawMain(); } },
+          c.auto_update ? 'Only announce new releases' : 'Install new releases by themselves'))),
     h('section', null, h('h2', null, 'Claude Code'),
       h('p', { class: 'quiet' }, on ? 'Installed. Claude Code makes and removes its worktrees through wtm.' : 'Not installed. Claude Code makes plain git worktrees.'),
       h('div', { class: 'buttons' }, h('button', { onclick: async () => { try { await invoke('hooks', { install: !on }); } catch (e) { toast(String(e)); } drawMain(); } }, on ? 'Uninstall hooks' : 'Install hooks')))];
@@ -261,6 +324,44 @@ const compact = act(async () => {
   working.set('disk', 'Shrinking…'); drawMain();
   try { const r = await call('compact'); toast(`The disk file went from ${size(r.before)} to ${size(r.after)}.`); } finally { working.delete('disk'); drawMain(); }
 });
+
+// ---- activity ----
+
+const secs = ms => ms < 10000 ? (ms / 1000).toFixed(1) + ' s' : ms < 120000 ? Math.round(ms / 1000) + ' s' : (ms / 60000).toFixed(1) + ' min';
+const OPS = { create: 'Create a worktree', remove: 'Delete a worktree', 'remove-stray': 'Delete one wtm didn’t make', golden: 'Build a golden', fetch: 'Fetch' };
+let logFilter = 'all';
+
+async function activityPage() {
+  const [m, logs] = await Promise.all([call('metrics', { days: 30, recent: 50 }), call('logs', { n: 300 })]);
+  const phases = list => list.map(([p, ms]) => `${p} ${secs(ms)}`).join(' · ');
+  const shown = logs.filter(l => logFilter === 'all' || (logFilter === 'failed' ? /fail/.test(l.action) : l.action === logFilter));
+  const actions = [...new Set(logs.map(l => l.action))].sort();
+  return [h('div', { class: 'head' }, h('div', null, h('h1', null, 'Activity'), h('p', { class: 'quiet' }, 'How long things took over the last 30 days, and what wtm did.')),
+      h('button', { onclick: drawMain }, 'Reload')),
+    m.summary.length ? h('table', null,
+      h('thead', null, h('tr', null, h('th', null, ''), h('th', { class: 'num' }, 'Done'), h('th', { class: 'num' }, 'Last'), h('th', { class: 'num' }, 'Median'),
+        h('th', { class: 'num opt' }, '95%'), h('th', { class: 'num opt' }, 'Slowest'))),
+      h('tbody', null, m.summary.map(s => h('tr', null,
+        h('td', { class: 'name' }, OPS[s.op] || s.op, s.phases.length > 1 && h('div', { class: 'quiet small' }, 'Median per step: ' + phases(s.phases))),
+        h('td', { class: 'num' }, String(s.count - s.failed), s.failed > 0 && h('div', { class: 'warning small' }, `${s.failed} failed`)),
+        h('td', { class: 'num' }, secs(s.last_ms)), h('td', { class: 'num' }, secs(s.median_ms)),
+        h('td', { class: 'num quiet opt' }, secs(s.p95_ms)), h('td', { class: 'num quiet opt' }, secs(s.max_ms))))))
+      : h('p', { class: 'empty' }, 'Nothing timed yet. Timings appear once worktrees are created or deleted.'),
+    m.recent.length > 0 && h('section', null, h('h2', null, 'Recent'),
+      h('table', null, h('tbody', null, m.recent.map(x => h('tr', null,
+        h('td', { class: 'quiet' }, age(x.time)),
+        h('td', { class: 'name' }, `${OPS[x.op] || x.op}: ${x.subject || x.repo}`, h('div', { class: 'quiet small' }, [x.repo, x.ok ? x.detail : null].filter(Boolean).join(' · ')),
+          !x.ok && h('div', { class: 'warning small' }, 'Failed: ' + x.detail)),
+        h('td', { class: 'num' }, secs(x.ms)),
+        h('td', { class: 'quiet small opt' }, phases(x.phases))))))),
+    h('section', null, h('h2', null, 'Log'),
+      h('div', { class: 'buttons' }, h('select', { 'aria-label': 'Show', onchange: e => { logFilter = e.target.value; drawMain(); } },
+        [['all', 'Everything'], ['failed', 'Only failures'], ...actions.map(a => [a, a])].map(([v, t]) => h('option', { value: v, selected: v === logFilter }, t)))),
+      shown.length ? h('table', null, h('tbody', null, shown.map(l => h('tr', null,
+        h('td', { class: 'quiet' }, age(l.time)), h('td', { class: /fail/.test(l.action) ? 'warning' : 'quiet' }, l.action), h('td', { class: 'path' }, l.detail)))))
+        : h('p', { class: 'empty' }, 'Nothing logged.'),
+      h('p', { class: 'quiet small' }, 'Errors of the background process are in daemon.log in the wtm folder of your profile (.config\\wtm).'))];
+}
 
 // ---- trash ----
 

@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -12,12 +13,89 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use wtm_core::gc::Status;
 use wtm_core::ipc::{call as daemon, Request};
+use wtm_core::update::{self, Release};
+
+/// What the last look at GitHub found.
+#[derive(Default)]
+struct Updates {
+    latest: Option<Release>,
+    error: Option<String>,
+    installing: bool,
+}
+static UPDATES: Mutex<Updates> = Mutex::new(Updates { latest: None, error: None, installing: false });
+
+fn look_for_update() -> Option<Release> {
+    let r = update::check();
+    let mut u = UPDATES.lock().unwrap();
+    (u.latest, u.error) = match r {
+        Ok(l) => (l, None),
+        Err(e) => (None, Some(format!("{e:#}"))),
+    };
+    u.latest.clone()
+}
+
+/// Install the update, then start the new tray app in place of this one.
+fn install_update(app: &AppHandle, r: &Release) -> Result<(), String> {
+    {
+        let mut u = UPDATES.lock().unwrap();
+        if u.installing {
+            return Err("already updating".into());
+        }
+        u.installing = true;
+    }
+    let res = update::install(r).map_err(|e| format!("{e:#}"));
+    UPDATES.lock().unwrap().installing = false;
+    res?;
+    let hidden = !app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false));
+    let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    c.args(["--after-update", &std::process::id().to_string()]);
+    if hidden {
+        c.arg("--hidden");
+    }
+    c.spawn().map_err(|e| format!("updated to {}, but couldn't start it: {e}", r.version))?;
+    app.exit(0);
+    Ok(())
+}
+
+/// The version running, the newer one if there is one, and whether updates install by themselves.
+#[tauri::command(async)]
+fn update_state(check: bool) -> Value {
+    if check {
+        look_for_update();
+    }
+    let u = UPDATES.lock().unwrap();
+    serde_json::json!({
+        "current": update::current(), "latest": u.latest, "error": u.error, "installing": u.installing,
+        "portable": update::portable(), "auto": wtm_core::config::Config::load().map(|c| c.auto_update).unwrap_or(true),
+    })
+}
+
+#[tauri::command(async)]
+fn update_install(app: AppHandle) -> Result<(), String> {
+    let r = UPDATES.lock().unwrap().latest.clone().or_else(look_for_update).ok_or("wtm is up to date")?;
+    install_update(&app, &r)
+}
+
+/// An updated tray app waits for the one it replaces, which would otherwise take its place as the single instance.
+fn wait_for_old() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    let a: Vec<String> = std::env::args().collect();
+    let Some(pid) = a.iter().position(|x| x == "--after-update").and_then(|i| a.get(i + 1)).and_then(|p| p.parse::<u32>().ok()) else { return };
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if !h.is_null() {
+            WaitForSingleObject(h, 15_000);
+            CloseHandle(h);
+        }
+    }
+}
 
 /// Forward one request to the daemon. Parsing it here limits the page to the known requests.
 #[tauri::command(async)]
 fn call(request: Value) -> Result<Value, String> {
     let mut q: Request = serde_json::from_value(request).map_err(|e| e.to_string())?;
-    if let Request::Remove { pid, .. } | Request::RepoRemove { pid, .. } = &mut q {
+    if let Request::Remove { pid, .. } | Request::RepoRemove { pid, .. } | Request::RemoveStray { pid, .. } = &mut q {
         *pid = Some(std::process::id());
     }
     daemon(&q).map_err(|e| format!("{e:#}"))
@@ -90,11 +168,13 @@ fn gb(n: u64) -> String {
 }
 
 fn main() {
+    wait_for_old();
+    update::cleanup();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![call, pick_folder, open_worktree, hooks, autostart])
+        .invoke_handler(tauri::generate_handler![call, pick_folder, open_worktree, hooks, autostart, update_state, update_install])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open wtm", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -143,6 +223,34 @@ fn main() {
                     std::thread::sleep(Duration::from_secs(30));
                 }
             });
+            // Look for a new release soon after start, then twice a day. Install it by itself while the
+            // window is closed, so nobody loses what they were doing; otherwise the window offers it.
+            if update::portable() {
+                let h = app.handle().clone();
+                std::thread::spawn(move || {
+                    let mut told = String::new();
+                    std::thread::sleep(Duration::from_secs(60));
+                    loop {
+                        if let Some(r) = look_for_update() {
+                            let auto = wtm_core::config::Config::load().map(|c| c.auto_update).unwrap_or(true);
+                            let open = h.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false));
+                            let mut done = false;
+                            if auto && !open {
+                                match install_update(&h, &r) {
+                                    Ok(()) => done = true,
+                                    Err(e) => eprintln!("update: {e}"),
+                                }
+                            }
+                            if !done && told != r.version {
+                                let _ = h.notification().builder().title("wtm")
+                                    .body(format!("wtm {} is available. Open wtm to update.", r.version)).show();
+                                told = r.version.clone();
+                            }
+                        }
+                        std::thread::sleep(Duration::from_secs(if UPDATES.lock().unwrap().latest.is_some() { 3600 } else { 12 * 3600 }));
+                    }
+                });
+            }
             Ok(())
         })
         .on_window_event(|w, e| {

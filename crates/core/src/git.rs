@@ -6,10 +6,95 @@ use std::process::{Command, Stdio};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// The folders in a PATH value, in order. Quotes around an entry are dropped.
+fn split_path(s: &str) -> Vec<PathBuf> {
+    s.split(';').map(|d| d.trim().trim_matches('"')).filter(|d| !d.is_empty()).map(PathBuf::from).collect()
+}
+
+/// The first `git.exe` in these folders. Windows starts only a real program for wtm, so a
+/// `git.cmd` or a PowerShell alias, which a shell would run, doesn't count.
+fn first_exe(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter().map(|d| d.join("git.exe")).find(|p| p.is_file())
+}
+
+/// Things named git in these folders that a shell would run but wtm can't.
+fn wrappers(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = dirs.iter().flat_map(|d| ["git.cmd", "git.bat", "git.ps1"].map(|n| d.join(n))).filter(|p| p.is_file()).collect();
+    v.dedup();
+    v
+}
+
+/// A user's or the machine's PATH as Windows has it saved, with `%VARIABLES%` expanded.
+fn saved_path(machine: bool) -> Option<String> {
+    use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::*;
+    let (root, key) = if machine {
+        (HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+    } else {
+        (HKEY_CURRENT_USER, "Environment")
+    };
+    let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (key, name) = (w(key), w("Path"));
+    let mut buf = vec![0u16; 4096];
+    loop {
+        let mut len = (buf.len() * 2) as u32;
+        let r = unsafe {
+            RegGetValueW(root, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len)
+        };
+        match r {
+            ERROR_SUCCESS => {
+                let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                return Some(String::from_utf16_lossy(&buf[..n]));
+            }
+            ERROR_MORE_DATA if buf.len() < 1 << 20 => buf.resize(buf.len() * 4, 0),
+            _ => return None,
+        }
+    }
+}
+
+/// Where git is looked for, best first: this process's PATH; the PATH saved in Windows, which
+/// a program that runs for days (the daemon, the tray app) would otherwise only see after a
+/// restart; and the folders Git for Windows installs to.
+fn search_dirs() -> Vec<PathBuf> {
+    let mut dirs = split_path(&std::env::var("PATH").unwrap_or_default());
+    for machine in [false, true] {
+        dirs.extend(split_path(&saved_path(machine).unwrap_or_default()));
+    }
+    for (var, sub) in [("ProgramW6432", r"Git\cmd"), ("ProgramFiles", r"Git\cmd"), ("ProgramFiles(x86)", r"Git\cmd"), ("LOCALAPPDATA", r"Programs\Git\cmd")] {
+        if let Some(v) = std::env::var_os(var) {
+            dirs.push(PathBuf::from(v).join(sub));
+        }
+    }
+    dirs
+}
+
+/// The git.exe wtm runs. Once found it is kept for as long as it is there; until then each
+/// call looks again, so installing git needs no restart.
+pub fn git_exe() -> Result<PathBuf> {
+    static FOUND: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = found.as_ref().filter(|p| p.is_file()) {
+        return Ok(p.clone());
+    }
+    let dirs = search_dirs();
+    *found = first_exe(&dirs);
+    match (found.clone(), wrappers(&dirs).first()) {
+        (Some(p), _) => Ok(p),
+        (None, Some(w)) => bail!(
+            "git.exe was not found, only {}. wtm can run only git.exe: add the folder that holds git.exe to PATH, or install Git for Windows (https://git-scm.com/download/win)",
+            w.display()
+        ),
+        (None, None) => bail!(
+            "git.exe was not found on PATH, in the PATH saved in Windows, or where Git for Windows installs. Install Git for Windows (https://git-scm.com/download/win), or add the folder that holds git.exe to PATH"
+        ),
+    }
+}
+
 /// A git command in `dir`. fsmonitor is off for wtm's own calls: otherwise each one would
 /// start a watcher process that keeps the worktree folder open.
 pub fn cmd(dir: &Path) -> Command {
-    let mut c = Command::new("git");
+    // Not found: "git" fails to start, and `raw` says why.
+    let mut c = Command::new(git_exe().unwrap_or_else(|_| "git".into()));
     c.current_dir(dir)
         .args(["-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-c", "core.quotepath=false"])
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -24,7 +109,10 @@ pub fn cmd(dir: &Path) -> Command {
 }
 
 pub fn raw(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let o = cmd(dir).args(args).output().context("could not start git")?;
+    let o = cmd(dir).args(args).output().map_err(|e| match git_exe() {
+        Err(why) => why,
+        Ok(p) => anyhow::Error::from(e).context(format!("could not start {}", p.display())),
+    })?;
     if !o.status.success() {
         bail!("git {} failed in {}: {}", args.join(" "), dir.display(), String::from_utf8_lossy(&o.stderr).trim());
     }
@@ -139,4 +227,34 @@ pub fn worktrees(dir: &Path) -> Result<Vec<GitWorktree>> {
         }
     }
     Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_values_are_split_like_windows_does() {
+        assert_eq!(split_path(r#"C:\a;;"C:\b c";  C:\d ;"#), [r"C:\a", r"C:\b c", r"C:\d"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn only_git_exe_counts() {
+        let t = tempfile::tempdir().unwrap();
+        let (shim, real) = (t.path().join("shim"), t.path().join("real"));
+        for d in [&shim, &real] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(shim.join("git.cmd"), "@echo off").unwrap();
+        let dirs = [shim.clone(), real.clone()];
+        assert_eq!(first_exe(&dirs), None);
+        assert_eq!(wrappers(&dirs), [shim.join("git.cmd")]);
+        std::fs::write(real.join("git.exe"), "").unwrap();
+        assert_eq!(first_exe(&dirs), Some(real.join("git.exe")));
+    }
+
+    #[test]
+    fn the_saved_path_can_be_read() {
+        assert!(saved_path(true).is_some_and(|p| p.to_lowercase().contains("system32")));
+    }
 }

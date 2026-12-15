@@ -1,13 +1,14 @@
 //! Housekeeping: decide what to remove, then send it through the safe remove path.
 use crate::cow::{self, walk_files};
 use crate::engine::{Engine, Removed};
+use crate::metrics::Timing;
 use crate::registry::{Repo, Worktree};
 use crate::{git, procs};
-use anyhow::{Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Planned {
@@ -235,6 +236,122 @@ impl Engine {
         Ok(())
     }
 
+    // ---- worktrees wtm didn't make ----
+
+    /// Worktrees git has for the repo that wtm didn't make: Claude Code's own when its hooks
+    /// weren't used, or ones made by hand. They are full checkouts, and wtm never removes them
+    /// by itself. Anything in the repo's wtm folder (goldens, its own worktrees) is left out.
+    pub fn strays(&self, r: &Repo, wts: &[Worktree]) -> Result<Vec<Stray>> {
+        let known: HashSet<String> = wts.iter().filter(|w| w.repo == r.id && w.state != "removed").map(|w| cow::path_key(&w.path)).collect();
+        let sizes = self.stray_sizes.lock().unwrap();
+        Ok(git::worktrees(&r.path)?.into_iter().skip(1)
+            .filter(|g| g.path.is_dir() && !cow::is_inside(&g.path, &r.dir) && !known.contains(&cow::path_key(&g.path)))
+            .map(|g| {
+                let m = sizes.get(&cow::path_key(&g.path));
+                Stray { path: g.path, branch: g.branch, head: g.head, exclusive: m.map(|m| m.0.exclusive), dirty: m.map(|m| m.1), measured: m.map(|m| m.2) }
+            })
+            .collect())
+    }
+
+    /// Measure the strays whose numbers are older than `max_age` seconds, and forget the ones
+    /// that are gone. Slow for a big tree, so only the background loop calls it.
+    pub fn measure_strays(&self, max_age: i64) -> Result<()> {
+        self.root()?;
+        let wts = self.reg().worktrees()?;
+        let mut now_stray = HashSet::new();
+        for r in self.reg().repos()? {
+            let Ok(list) = self.strays(&r, &wts) else { continue };
+            for s in list {
+                let key = cow::path_key(&s.path);
+                now_stray.insert(key.clone());
+                if s.measured.is_some_and(|t| self.now() - t < max_age) {
+                    continue;
+                }
+                let Ok(u) = cow::tree_usage(&s.path) else { continue };
+                let dirty = git::is_dirty(&s.path).unwrap_or(false);
+                self.stray_sizes.lock().unwrap().insert(key, (u, dirty, self.now()));
+            }
+        }
+        self.stray_sizes.lock().unwrap().retain(|k, _| now_stray.contains(k));
+        Ok(())
+    }
+
+    /// Delete a worktree wtm didn't make. As with its own: programs in it are stopped, and what
+    /// git can't give back goes to the trash first. Its branch stays, since wtm didn't make it.
+    pub fn remove_stray(&self, path: &Path, caller: Option<u32>) -> Result<Removed> {
+        self.root()?;
+        let r = self.repo_for_path(path)?.context("that folder isn't a worktree of a repo wtm manages")?;
+        let key = cow::path_key(path);
+        let s = self.strays(&r, &self.reg().worktrees()?)?.into_iter().find(|s| cow::path_key(&s.path) == key)
+            .with_context(|| format!("{} isn't a worktree that wtm didn't make", path.display()))?;
+        let _busy = self.claim(format!("stray:{key}")).context("this worktree is already being removed")?;
+        let name = s.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "worktree".into());
+        let mut t = Timing::default();
+        let res = self.remove_stray_timed(&r, &s, &key, &name, caller, &mut t);
+        match &res {
+            Ok(x) => self.record("remove-stray", &r.name, &s.path.to_string_lossy(), &t, Ok(if x.archived.is_some() { "changes archived" } else { "" })),
+            Err(e) => self.record("remove-stray", &r.name, &s.path.to_string_lossy(), &t, Err(e)),
+        }
+        res
+    }
+
+    fn remove_stray_timed(&self, r: &Repo, s: &Stray, key: &str, name: &str, caller: Option<u32>, t: &mut Timing) -> Result<Removed> {
+        let (r, name) = (r.clone(), name.to_string());
+        let _ = git::run(&s.path, &["fsmonitor--daemon", "stop"]);
+        let keep = caller.map(procs::ancestry).unwrap_or_default();
+        let mut stopped = procs::release(&s.path, &keep, Duration::from_secs(2), false)?;
+        t.lap("stop programs");
+        // Commits that only this worktree has are those its branch doesn't share with the main one.
+        let base = git::branch_tip(&r.path, &r.main_branch).unwrap_or_else(|_| s.head.clone());
+        let archived = self.archive_tree(&r, &s.path, &name, &base, s.branch.as_deref(), &format!("stray-{name}-{}", self.now()))?;
+        t.lap("archive");
+        // Next to it, so the rename stays on its drive; it fails as a whole while anything is open inside.
+        let staged = s.path.with_file_name(format!(".{name}.wtm-del-{}", self.now()));
+        let mut moved = crate::engine::rename_retry(&s.path, &staged, 3);
+        let mut held = None;
+        if moved.is_err() {
+            match procs::release(&s.path, &keep, Duration::from_secs(2), true) {
+                Ok(x) => stopped.extend(x),
+                Err(e) => held = Some(e),
+            }
+            if held.is_none() {
+                moved = crate::engine::rename_retry(&s.path, &staged, 15);
+            }
+        }
+        if let Err(e) = moved {
+            if let Some(p) = &archived {
+                self.drop_archive(p)?;
+            }
+            return Err(held.unwrap_or_else(|| {
+                let h: Vec<_> = procs::holders(&s.path, true).iter().map(|p| format!("{} ({})", p.name, p.pid)).collect();
+                let who = if h.is_empty() { "another program, maybe a terminal opened in it".into() } else { h.join(", ") };
+                anyhow!(e).context(format!("{} is in use by {who}", s.path.display()))
+            }));
+        }
+        t.lap("move away");
+        let _ = git::run(&r.path, &["worktree", "remove", "--force", "--force", &s.path.to_string_lossy()]);
+        self.stray_sizes.lock().unwrap().remove(key);
+        cow::remove_tree(&staged)?;
+        t.lap("delete");
+        self.log("remove", &format!("{}: {} (made outside wtm){}", r.name, s.path.display(), if archived.is_some() { ", changes archived" } else { "" }));
+        Ok(Removed { name, archived, stopped })
+    }
+
+    /// `git fetch` from every remote, so goldens can tell how far behind they are.
+    pub fn fetch(&self, key: &str) -> Result<()> {
+        let r = self.find_repo(key)?;
+        if git::run(&r.path, &["remote"])?.is_empty() {
+            bail!("{} has no remote to fetch from", r.name);
+        }
+        let _busy = self.claim(format!("fetch:{}", r.id)).context("this repo is already being fetched")?;
+        let t = Timing::default();
+        let res = git::run(&r.path, &["fetch", "--all", "--prune", "--quiet"]);
+        self.record("fetch", &r.name, "", &t, res.as_ref().map(|_| "").map_err(|e| e));
+        res?;
+        self.log("fetch", &r.name);
+        Ok(())
+    }
+
     // ---- what the GUI and `wtm status` show ----
 
     pub fn status(&self) -> Result<Status> {
@@ -253,8 +370,31 @@ impl Engine {
             if s.error.is_none() && quota.is_some_and(|q| exclusive as f64 > 0.9 * q as f64) {
                 s.alerts.push(format!("{}: worktrees use more than 90% of the quota", r.name));
             }
+            let mut goldens = self.reg().goldens(&r.id)?;
+            for g in goldens.iter_mut().filter(|g| g.state == "ready") {
+                g.behind = git::branch_tip(&r.path, &g.branch).ok()
+                    .and_then(|tip| git::run(&r.path, &["rev-list", "--count", &format!("{}..{tip}", g.commit)]).ok()?.parse().ok());
+                g.spares = Some(self.spare_count(&r, g));
+            }
+            let strays = self.strays(&r, &wts).unwrap_or_default();
+            if !strays.is_empty() {
+                let known: Vec<u64> = strays.iter().filter_map(|x| x.exclusive).collect();
+                let total = known.iter().sum::<u64>() as f64;
+                let size = match known.is_empty() {
+                    true => String::new(),
+                    false if total >= GB => format!(" use {:.1} GB and", total / GB),
+                    // Rounded as the app rounds sizes, so the alert and the table agree.
+                    false if total < (8u64 << 20) as f64 => format!(" use {:.1} MB and", total / (1u64 << 20) as f64),
+                    false => format!(" use {:.0} MB and", total / (1u64 << 20) as f64),
+                };
+                let n = strays.len();
+                s.alerts.push(format!("{}: {n} worktree{} that wtm didn't make{size} {} never removed automatically",
+                    r.name, if n > 1 { "s" } else { "" }, if n > 1 { "are" } else { "is" }));
+            }
             s.repos.push(RepoStatus {
-                goldens: self.reg().goldens(&r.id)?,
+                goldens,
+                strays,
+                fetched: Some(mtime(&r.path.join(".git").join("FETCH_HEAD"))).filter(|t| *t > 0),
                 worktrees: wts.iter().filter(|w| w.repo == r.id).cloned().collect(),
                 exclusive, quota,
                 fits: (!own.is_empty()).then(|| room / (exclusive / own.len() as u64).max(1 << 20)),
@@ -297,4 +437,23 @@ pub struct RepoStatus {
     pub quota: Option<u64>,
     /// About how many more worktrees of the usual size fit.
     pub fits: Option<u64>,
+    /// Worktrees git has that wtm didn't make.
+    #[serde(default)]
+    pub strays: Vec<Stray>,
+    /// When the repo was last fetched.
+    #[serde(default)]
+    pub fetched: Option<i64>,
+}
+
+/// A worktree git has for a repo but wtm didn't make. It's a full checkout, not a clone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Stray {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub head: String,
+    /// What deleting it would free; None until the background loop has measured it.
+    pub exclusive: Option<u64>,
+    /// It has uncommitted changes or untracked files (as of `measured`).
+    pub dirty: Option<bool>,
+    pub measured: Option<i64>,
 }

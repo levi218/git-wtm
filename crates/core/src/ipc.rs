@@ -24,9 +24,13 @@ use windows_sys::Win32::System::Pipes::*;
 pub enum Request {
     Ping,
     Stop,
+    /// Stop once no work is going on, and start none meanwhile. For updates.
+    StopWhenIdle,
     Status,
     Measure,
     Logs { n: i64 },
+    /// How long operations took over the last `days`, and the newest `recent` of them.
+    Metrics { days: f64, recent: usize },
     RepoFor { path: PathBuf },
     WorktreeFor { path: PathBuf },
     Enroll { path: PathBuf },
@@ -36,6 +40,11 @@ pub enum Request {
     GoldenRemove { repo: String, branch: String },
     Create(CreateReq),
     Remove { id: i64, pid: Option<u32>, why: String },
+    /// Delete a worktree git has but wtm didn't make.
+    RemoveStray { path: PathBuf, pid: Option<u32> },
+    Fetch { repo: String },
+    /// Time cloning `files` files of the repo's golden with each thread count.
+    Bench { repo: String, threads: Vec<usize>, files: usize },
     Pin { id: i64, on: bool },
     SessionEnd { session: Option<String>, worktree: Option<i64> },
     Restore { id: i64, name: Option<String> },
@@ -149,6 +158,7 @@ pub fn serve(eng: Arc<Engine>) -> Result<()> {
         if h == INVALID_HANDLE_VALUE { Err(cow::os_err("open the daemon pipe")) } else { Ok(h) }
     };
     let mut h = pipe(true).context("is another wtm daemon running?")?;
+    crate::update::cleanup();
     // Clients can connect from here on, and wait until recovery is through.
     if let Err(e) = eng.recover() {
         eprintln!("recovery: {e:#}");
@@ -173,6 +183,17 @@ pub fn serve(eng: Arc<Engine>) -> Result<()> {
             }
             let q: Result<Request, _> = serde_json::from_str(&line);
             let stop = matches!(q, Ok(Request::Stop));
+            if matches!(q, Ok(Request::StopWhenIdle)) {
+                let eng = eng.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(1)); // lets the answer go out first
+                    if let Ok(g) = eng.take_offline() {
+                        std::mem::forget(g);
+                        eprintln!("stopping for an update");
+                        std::process::exit(0);
+                    }
+                });
+            }
             // A bug in one request must not take the daemon down or leave the client without an answer.
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch(&eng, q?)))
                 .unwrap_or_else(|_| Err(anyhow!("internal error; see {}", home().join("daemon.log").display())));
@@ -201,16 +222,33 @@ fn user_idle() -> Duration {
     }
 }
 
-fn background(eng: &Engine) {
+/// Takes as long as a clone, so it mustn't hold anything up.
+fn refill_later(eng: &Arc<Engine>) {
+    if !eng.is_busy("spares") {
+        let e = eng.clone();
+        std::thread::spawn(move || {
+            if let Err(x) = e.refill_spares() {
+                eprintln!("spares: {x:#}");
+            }
+        });
+    }
+}
+
+fn background(eng: &Arc<Engine>) {
     loop {
         std::thread::sleep(Duration::from_secs(eng.config().gc_interval_seconds.max(1)));
         if eng.root().is_err() {
             continue;
         }
         let _ = eng.measure_all(300);
+        let _ = eng.measure_strays(600);
+        if let Err(e) = eng.trim_spares() {
+            eprintln!("spares: {e:#}");
+        }
         if let Err(e) = eng.gc() {
             eprintln!("gc: {e:#}");
         }
+        refill_later(eng);
         let away = user_idle() > Duration::from_secs(300);
         if away {
             if let Err(e) = eng.refresh_stale() {
@@ -223,9 +261,9 @@ fn background(eng: &Engine) {
     }
 }
 
-fn dispatch(e: &Engine, q: Request) -> Result<Value> {
+fn dispatch(e: &Arc<Engine>, q: Request) -> Result<Value> {
     use Request::*;
-    if matches!(q, Create { .. } | Remove { .. } | Restore { .. } | GoldenRefresh { .. } | RepoFor { .. } | WorktreeFor { .. } | SessionEnd { .. }) {
+    if matches!(q, Create { .. } | Remove { .. } | RemoveStray { .. } | Restore { .. } | GoldenRefresh { .. } | RepoFor { .. } | WorktreeFor { .. } | SessionEnd { .. }) {
         e.wait_online();
     }
     Ok(match q {
@@ -234,12 +272,14 @@ fn dispatch(e: &Engine, q: Request) -> Result<Value> {
             ensure!(!e.building(), "a build is running; try again when it's done");
             json!(null)
         }
+        StopWhenIdle => json!(null),
         Status => json!(e.status()?),
         Measure => {
             e.measure_all(0)?;
             json!(e.status()?)
         }
         Logs { n } => json!(e.reg().logs(n)?),
+        Metrics { days, recent } => json!(e.metrics(days, recent)?),
         RepoFor { path } => json!(e.repo_for_path(&path)?),
         WorktreeFor { path } => json!(e.reg().worktrees()?.into_iter().find(|w| cow::is_inside(&path, &w.path))),
         Enroll { path } => json!(e.enroll(&path, None)?),
@@ -266,6 +306,12 @@ fn dispatch(e: &Engine, q: Request) -> Result<Value> {
         }
         Create(q) => json!(e.create(q)?),
         Remove { id, pid, why } => json!(e.remove(id, pid, &why)?),
+        RemoveStray { path, pid } => json!(e.remove_stray(&path, pid)?),
+        Bench { repo, threads, files } => json!(e.bench(&repo, &threads, files)?),
+        Fetch { repo } => {
+            e.fetch(&repo)?;
+            json!(e.status()?)
+        }
         Pin { id, on } => {
             e.reg().set_pinned(id, on)?;
             json!(null)
@@ -283,7 +329,12 @@ fn dispatch(e: &Engine, q: Request) -> Result<Value> {
         Restore { id, name } => json!(e.restore(id, name)?),
         Gc { dry_run } => {
             e.measure_all(0)?;
-            if dry_run { json!(e.gc_plan()?) } else { json!(e.gc()?) }
+            if dry_run { json!(e.gc_plan()?) } else {
+                e.trim_spares()?;
+                let r = json!(e.gc()?);
+                refill_later(e);
+                r
+            }
         }
         DriveStatus => json!(crate::compact::status(e)?),
         Volumes => json!(cow::volumes()),

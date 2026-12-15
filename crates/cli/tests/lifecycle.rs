@@ -215,7 +215,7 @@ fn a_failed_build_is_only_noted() {
 fn crash_at_every_step() {
     let mut e = Env::new("crash");
     e.create(&["bystander", "--branch", "bystander"]);
-    for step in ["cloned", "registered", "git-moved", "adapted"] {
+    for step in ["cloned", "registered", "git-moved"] {
         e.stop();
         e.fail = Some(step.into());
         e.err(&["create", "victim", "--branch", "victim"]);
@@ -525,6 +525,10 @@ fn an_unclean_golden_is_never_cloned() {
     let e = Env::new("unclean");
     let golden = || PathBuf::from(e.json(&["status"])["repos"][0]["goldens"][0]["path"].as_str().unwrap());
     write(golden().join("stray.txt"), "oops");
+    // The ready-made clone dates from before, so it is still clean and may be used.
+    let w = e.create(&["early"]);
+    assert!(!w.join("stray.txt").exists());
+    e.ok(&["remove", "early"]);
     let msg = e.err(&["create", "x"]);
     assert!(msg.contains("stray.txt") && msg.contains("wtm golden refresh"), "{msg}");
     e.check_consistent();
@@ -585,4 +589,128 @@ fn nothing_git_tracks_is_touched() {
     e.ok(&["remove", "on-main"]);
     git(&e.repo, &["checkout", "-q", "main"]);
     assert!(before == state());
+}
+
+#[test]
+fn git_is_found_off_the_daemons_path() {
+    // A daemon started before git was on PATH, as at sign-in, still finds it.
+    let e = Env::new("nopath");
+    e.stop();
+    let sys = std::env::var("SystemRoot").unwrap();
+    let o = e.cmd(&["create", "np"]).env("PATH", format!(r"{sys}\System32;{sys}")).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(e.names().contains(&"np".to_string()));
+}
+
+#[test]
+fn worktrees_wtm_didnt_make_are_shown_and_can_be_deleted() {
+    let e = Env::new("stray");
+    let mine = e.create(&["mine"]);
+    // What Claude Code does without wtm's hooks.
+    let stray = e.repo.join(".claude").join("worktrees").join("plain");
+    git(&e.repo, &["worktree", "add", "--quiet", "-b", "worktree-plain", s(&stray)]);
+    let st = e.json(&["status"]);
+    let strays = st["repos"][0]["strays"].as_array().unwrap().clone();
+    assert_eq!(strays.len(), 1, "goldens and wtm's own worktrees aren't strays: {strays:?}");
+    assert_eq!(PathBuf::from(strays[0]["path"].as_str().unwrap()), stray);
+    assert_eq!(strays[0]["branch"], "worktree-plain");
+    assert!(st["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("didn't make")), "{st}");
+    assert!(e.err(&["remove-stray", s(&mine)]).contains("isn't a worktree that wtm didn't make"), "its own worktrees go through remove");
+
+    write(stray.join("src/m0/f0.txt"), "changed");
+    e.ok(&["remove-stray", s(&stray)]);
+    assert!(!stray.exists());
+    assert!(!git(&e.repo, &["worktree", "list"]).contains("plain"), "git forgot it");
+    assert!(git(&e.repo, &["branch"]).contains("worktree-plain"), "a branch wtm didn't make stays");
+    let t = e.json(&["trash", "list"]);
+    assert_eq!(t.as_array().unwrap().len(), 1, "its changes are in the trash: {t}");
+    assert!(std::fs::read_to_string(PathBuf::from(t[0]["path"].as_str().unwrap()).join("changes.patch")).unwrap().contains("changed"));
+    assert_eq!(e.json(&["status"])["repos"][0]["strays"], json!([]));
+    assert!(mine.exists());
+    e.check_consistent();
+}
+
+#[test]
+fn fetch_tells_how_far_behind_goldens_are() {
+    let e = Env::new("fetch");
+    let main = e.json(&["status"])["repos"][0]["repo"]["main_branch"].as_str().unwrap().to_string();
+    assert!(e.err(&["fetch"]).contains("no remote"));
+    let up = e.dir.join("upstream");
+    git(&e.dir, &["clone", "--quiet", s(&e.repo), s(&up)]);
+    git(&e.repo, &["remote", "add", "origin", s(&up)]);
+    e.ok(&["fetch"]);
+    let golden = |e: &Env| e.json(&["status"])["repos"][0]["goldens"][0].clone();
+    assert_eq!(golden(&e)["behind"], 0, "{}", golden(&e));
+    assert!(e.json(&["status"])["repos"][0]["fetched"].is_i64());
+    for n in 0..2 {
+        write(up.join(format!("new{n}.txt")), "x");
+        git(&up, &["add", "."]);
+        git(&up, &["commit", "--quiet", "-m", "upstream"]);
+    }
+    assert_eq!(golden(&e)["behind"], 0, "nothing is known before the fetch");
+    e.ok(&["fetch"]);
+    assert_eq!(golden(&e)["behind"], 2);
+    assert!(e.ok(&["status"]).contains("2 commits behind"));
+    e.ok(&["golden", "refresh", e.repo.file_name().unwrap().to_str().unwrap(), &main]);
+    assert_eq!(golden(&e)["behind"], 0);
+}
+
+#[test]
+fn operations_are_timed() {
+    let e = Env::new("metrics");
+    e.create(&["timed"]);
+    e.ok(&["remove", "timed"]);
+    assert!(e.err(&["create", "bad", "--base", "nope"]).contains("no commit called"));
+    let m = e.json(&["metrics"]);
+    let op = |name: &str| m["summary"].as_array().unwrap().iter().find(|s| s["op"] == name).cloned().unwrap_or_else(|| panic!("no {name} in {m}"));
+    let c = op("create");
+    assert_eq!((c["count"].as_u64(), c["failed"].as_u64()), (Some(1), Some(0)), "a request refused up front isn't timed: {c}");
+    let steps: Vec<&str> = c["phases"].as_array().unwrap().iter().map(|p| p[0].as_str().unwrap()).collect();
+    assert_eq!(steps, ["prepare", "clone", "checkout"]);
+    assert!(c["median_ms"].as_u64().unwrap() > 0);
+    assert_eq!(op("remove")["count"], 1);
+    assert_eq!(m["recent"][0]["op"], "remove");
+    assert_eq!(m["recent"][1]["subject"], "timed");
+    assert!(e.ok(&["metrics"]).contains("median of each step: prepare"));
+}
+
+#[test]
+fn a_ready_made_clone_becomes_the_next_worktree() {
+    let e = Env::new("spare");
+    let spares = || e.json(&["status"])["repos"][0]["goldens"][0]["spares"].as_u64().unwrap();
+    let how = || e.json(&["metrics"])["recent"][0]["detail"].as_str().unwrap().to_string();
+    assert_eq!(spares(), 1, "the warm-up clone of a new golden is kept");
+    let w = e.create(&["fast"]);
+    assert!(how().contains("ready-made"), "{}", how());
+    assert_eq!(git(&w, &["status", "--porcelain"]), "");
+    assert!(w.join("src").exists());
+    assert_eq!(spares(), 0);
+    e.create(&["slow"]);
+    assert!(how().contains("cloned from"), "{}", how());
+    e.check_consistent();
+    // Made again in the background.
+    e.ok(&["gc"]);
+    let t = std::time::Instant::now();
+    while spares() == 0 {
+        assert!(t.elapsed().as_secs() < 60, "no spare was made");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let m = e.json(&["metrics"]);
+    assert!(m["summary"].as_array().unwrap().iter().any(|s| s["op"] == "spare"), "{m}");
+    e.check_consistent();
+    // A new golden brings its own, and the old one's goes with it.
+    write(e.repo.join("new.txt"), "x");
+    git(&e.repo, &["add", "."]);
+    git(&e.repo, &["commit", "-qm", "new"]);
+    e.ok(&["golden", "refresh", "app"]);
+    assert_eq!(spares(), 1);
+    e.check_consistent();
+    assert!(e.create(&["third"]).join("new.txt").exists());
+    let b = e.ok(&["bench", "--threads", "1,4", "--files", "30"]);
+    assert!(b.contains("fastest") && b.contains("clone_threads"), "{b}");
+    // Turned off, none are kept.
+    e.ok(&["config", "spare_worktrees", "0"]);
+    e.ok(&["gc"]);
+    assert_eq!(spares(), 0);
+    e.check_consistent();
 }

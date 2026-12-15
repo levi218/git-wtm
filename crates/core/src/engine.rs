@@ -1,6 +1,7 @@
 //! Worktree lifecycle. Everything that changes a worktree goes through here.
 use crate::config::{home, write_atomic, Adapter, Config, RepoSettings};
 use crate::cow::{self, Backend};
+use crate::metrics::Timing;
 use crate::registry::*;
 use crate::{git, procs};
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -33,11 +34,16 @@ pub struct Engine {
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
     git_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Read while cloning from a golden, written while deleting one.
-    golden_lock: RwLock<()>,
+    pub(crate) golden_lock: RwLock<()>,
+    /// Goldens about to be deleted: making a spare of one stops.
+    pub(crate) spare_stop: Mutex<std::collections::HashSet<i64>>,
     /// What is being worked on right now, e.g. "wt:12" or "golden:<repo>:main".
     busy: Mutex<HashSet<String>>,
     builds: (Mutex<usize>, Condvar),
     backend: Mutex<Option<(PathBuf, Backend)>>,
+    /// Worktrees wtm didn't make, by path key: what they use, whether they have changes, and when
+    /// that was measured. Walking one takes long, so the background loop does it, not `status`.
+    pub(crate) stray_sizes: Mutex<HashMap<String, (cow::Usage, bool, i64)>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -129,15 +135,19 @@ impl Engine {
         }))
     }
     pub fn with_clock(clock: Box<dyn Fn() -> i64 + Send + Sync>) -> Result<Engine> {
+        let cfg = Config::load()?;
+        cow::set_threads(cfg.clone_threads);
         Ok(Engine {
-            cfg: Mutex::new(Config::load()?),
+            cfg: Mutex::new(cfg),
             reg: Registry::open(&home().join("registry.db"))?,
             clock,
             git_locks: Default::default(),
             golden_lock: RwLock::new(()),
+            spare_stop: Default::default(),
             busy: Default::default(),
             builds: (Mutex::new(0), Condvar::new()),
             backend: Mutex::new(None),
+            stray_sizes: Default::default(),
         })
     }
     pub fn now(&self) -> i64 {
@@ -148,6 +158,7 @@ impl Engine {
     }
     pub fn set_config(&self, c: Config) -> Result<()> {
         c.save()?;
+        cow::set_threads(c.clone_threads);
         *self.cfg.lock().unwrap() = c;
         Ok(())
     }
@@ -315,7 +326,7 @@ impl Engine {
         for g in self.reg.goldens(&r.id)? {
             self.delete_golden(&r, &g)?;
         }
-        for d in ["golden", "wt", "tmp", "logs"] {
+        for d in ["golden", "spare", "wt", "tmp", "logs"] {
             cow::remove_tree(&r.dir.join(d))?;
         }
         // The trash stays until its retention runs out: it may hold the only copy of some work.
@@ -362,10 +373,12 @@ impl Engine {
         let id = self.reg.add_golden(&r.id, branch, &commit, self.now(), |id| Ok(r.dir.join("golden").join(format!("{}.{id}", slug(branch)?))))?;
         let g = self.reg.goldens(&r.id)?.into_iter().find(|g| g.id == id).context("golden vanished")?;
         let t = Instant::now();
+        let mut tm = Timing::default();
         let note = match self.build_golden(&r, &g, parent.as_ref()) {
             Ok(n) => n,
             Err(e) => {
                 self.log("golden-failed", &format!("{} {branch}: {e:#}", r.name));
+                self.record("golden", &r.name, branch, &tm, Err(&e));
                 let _ = self.delete_golden(&r, &g);
                 return Err(e.context(format!("making the golden of {branch}")));
             }
@@ -379,6 +392,13 @@ impl Engine {
             self.delete_golden(&r, &g)?;
         }
         self.log("golden", &format!("{} {branch} at {} in {} s", r.name, &commit[..10], t.elapsed().as_secs()));
+        tm.lap(if parent.is_some() { "clone and build" } else { "copy and build" });
+        let how = match (&note, parent.is_some()) {
+            (Some(_), _) => format!("at {}; its build failed", &commit[..10]),
+            (None, true) => format!("at {}, cloned from the previous golden", &commit[..10]),
+            (None, false) => format!("at {}, from the main checkout", &commit[..10]),
+        };
+        self.record("golden", &r.name, branch, &tm, Ok(&how));
         Ok(Golden { state: "ready".into(), note, ..g })
     }
 
@@ -429,9 +449,17 @@ impl Engine {
         // The first clone after a build is several times slower than later ones, because Windows and
         // the virus scanner see every file for the first time. Have that behind us, not in front of
         // the first agent.
+        // That clone is kept as the first spare, so the next worktree needs no clone at all.
         let warm = r.dir.join("tmp").join(format!("warm-{}", g.id));
-        if let Err(e) = self.backend().and_then(|b| cow::clone_tree(&g.path, &warm, b, &s.exclude)) {
-            eprintln!("warm-up clone: {e:#}");
+        match self.backend().and_then(|b| cow::clone_tree(&g.path, &warm, b, &s.exclude)) {
+            Ok(_) if self.config().spare_worktrees > 0 => {
+                let to = self.spare_path(r, g.id, &s.exclude, 0);
+                if let Err(e) = std::fs::create_dir_all(to.parent().unwrap()).and_then(|_| std::fs::rename(&warm, &to)) {
+                    eprintln!("keep the warm-up clone: {e}");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("warm-up clone: {e:#}"),
         }
         cow::remove_tree(&warm)?;
         Ok(note)
@@ -465,6 +493,11 @@ impl Engine {
             "the golden of {} has files that don't belong there; run 'wtm golden refresh' to rebuild it:\n{}",
             g.branch, dirty.lines().take(10).collect::<Vec<_>>().join("\n")
         );
+        self.check_golden_eol(g)
+    }
+
+    /// The cheap half of `check_golden`.
+    pub fn check_golden_eol(&self, g: &Golden) -> Result<()> {
         let built = std::fs::read_to_string(git::git_dir(&g.path)?.join(EOL_FILE)).unwrap_or_default();
         ensure!(
             built == git::eol_settings(&g.path),
@@ -474,10 +507,23 @@ impl Engine {
     }
 
     pub fn delete_golden(&self, r: &Repo, g: &Golden) -> Result<()> {
+        // A spare being made from it stops within a file or so.
+        self.spare_stop.lock().unwrap().insert(g.id);
+        let res = self.delete_golden_now(r, g);
+        self.spare_stop.lock().unwrap().remove(&g.id);
+        res
+    }
+
+    fn delete_golden_now(&self, r: &Repo, g: &Golden) -> Result<()> {
+        let t = Instant::now();
+        while self.is_busy(&format!("spare:{}", g.id)) && t.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _w = self.golden_lock.write().unwrap();
         if g.state == "ready" {
             self.reg.retire_golden(g.id)?;
         }
+        self.drop_spares(r, g.id)?;
         let tmp = r.dir.join("tmp").join(format!("golden-{}", g.id));
         cow::remove_tree(&tmp)?;
         cow::remove_tree(&g.path)?;
@@ -515,12 +561,18 @@ impl Engine {
     }
 
     /// Clone a golden to `dest` and register it with git, at the golden's own commit.
-    fn clone_worktree(&self, r: &Repo, g: &Golden, dest: &Path, admin: &str, exclude: &[String]) -> Result<()> {
+    /// True when a spare was taken instead of cloning.
+    fn clone_worktree(&self, r: &Repo, g: &Golden, dest: &Path, admin: &str, exclude: &[String]) -> Result<bool> {
         let backend = self.backend()?;
         let _read = self.golden_lock.read().unwrap();
         ensure!(g.path.exists(), "the golden of {} was just replaced; try again", g.branch);
-        self.check_golden(g)?;
-        cow::clone_tree(&g.path, dest, backend, exclude)?;
+        // A spare was checked when it was made, so only what can change since is checked again.
+        self.check_golden_eol(g)?;
+        let spare = self.take_spare(r, g.id, exclude, dest);
+        if !spare {
+            self.check_golden(g)?;
+            cow::clone_tree(&g.path, dest, backend, exclude)?;
+        }
         failpoint("cloned");
         self.attach(r, dest, admin, &g.commit)?;
         // The golden's index carries the file stats, so git status need not hash every file.
@@ -539,7 +591,7 @@ impl Engine {
                 git::run_stdin(dest, &["checkout-index", "-f", "-u", "-z", "--stdin"], &missing)?;
             }
         }
-        Ok(())
+        Ok(spare)
     }
 
     /// Make a cloned build tree valid at its new path. Must run while the files still match the
@@ -571,6 +623,7 @@ impl Engine {
 
     pub fn create(&self, q: CreateReq) -> Result<Worktree> {
         self.root()?;
+        let mut t = Timing::default();
         let r = self.find_repo(&q.repo)?;
         let name = slug(&q.name)?;
         let _busy = self.claim(format!("create:{}:{}", r.id, name.to_lowercase())).with_context(|| format!("'{name}' is being created right now"))?;
@@ -600,25 +653,31 @@ impl Engine {
         let dest = r.dir.join("wt").join(&name);
         ensure!(!dest.exists(), "{} already exists but isn't registered", dest.display());
         let id = self.reg.add_worktree(&r.id, &name, &dest, q.branch.as_deref(), q.branch.is_some() && !existing, &base, &q.creator, q.session.as_deref(), self.now())?;
-        let t = Instant::now();
-        if let Err(e) = self.fill_worktree(&r, &g, &dest, id, q.branch.as_deref(), existing, &base) {
-            self.log("create-failed", &format!("{}/{name}: {e:#}", r.name));
-            let _ = self.discard(id);
-            return Err(e.context(format!("creating worktree '{name}'")));
-        }
+        t.lap("prepare");
+        let spare = match self.fill_worktree(&r, &g, &dest, id, q.branch.as_deref(), existing, &base, &mut t) {
+            Ok(s) => s,
+            Err(e) => {
+                self.log("create-failed", &format!("{}/{name}: {e:#}", r.name));
+                self.record("create", &r.name, &name, &t, Err(&e));
+                let _ = self.discard(id);
+                return Err(e.context(format!("creating worktree '{name}'")));
+            }
+        };
         self.reg.set_state(id, "active")?;
         self.reg.touch(id, self.now())?;
-        self.log("create", &format!("{}/{name} from {} in {:.1} s", r.name, g.branch, t.elapsed().as_secs_f64()));
+        self.log("create", &format!("{}/{name} from {} in {:.1} s", r.name, g.branch, t.ms() as f64 / 1000.0));
+        let how = if spare { "a ready-made clone of the golden" } else { "cloned from the golden" };
+        self.record("create", &r.name, &name, &t, Ok(&format!("{how} of {}, {}", g.branch, if q.creator == "claude" { "by Claude Code" } else { "by hand" })));
         self.reg.worktree(id)?.context("worktree vanished")
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn fill_worktree(&self, r: &Repo, g: &Golden, dest: &Path, id: i64, branch: Option<&str>, existing: bool, base: &str) -> Result<()> {
+    fn fill_worktree(&self, r: &Repo, g: &Golden, dest: &Path, id: i64, branch: Option<&str>, existing: bool, base: &str, t: &mut Timing) -> Result<bool> {
         let s = self.settings(r, &g.path)?;
         let log = r.dir.join("logs").join(format!("wt-{id}.log"));
-        self.clone_worktree(r, g, dest, &format!("wt-{id}"), &s.exclude)?;
-        self.adapt(r, dest, &log)?;
-        failpoint("adapted");
+        let spare = self.clone_worktree(r, g, dest, &format!("wt-{id}"), &s.exclude)?;
+        t.lap("clone");
+        // No build here: creating a worktree only clones the golden's output. The user builds when they want to.
         {
             let lock = self.git_lock(&r.id);
             let _l = lock.lock().unwrap();
@@ -628,10 +687,14 @@ impl Engine {
                 None => git::run(dest, &["checkout", "--quiet", "--detach", base])?,
             };
         }
+        t.lap("checkout");
         for c in &s.post_create {
             shell(dest, c, &log)?;
         }
-        Ok(())
+        if !s.post_create.is_empty() {
+            t.lap("post-create");
+        }
+        Ok(spare)
     }
 
     /// Drop the git admin entry of a worktree whose folder may already be gone.
@@ -677,6 +740,18 @@ impl Engine {
         self.root()?;
         let _busy = self.claim(format!("wt:{id}")).context("this worktree is already being removed")?;
         let w = self.reg.worktree(id)?.filter(|w| w.state != "removed").context("no such worktree")?;
+        let mut t = Timing::default();
+        let res = self.remove_timed(id, &w, caller, why, &mut t);
+        let repo = self.find_repo(&w.repo).map(|r| r.name).unwrap_or_default();
+        match &res {
+            Ok(x) => self.record("remove", &repo, &w.name, &t, Ok(&format!("{why}{}", if x.archived.is_some() { "; changes archived" } else { "" }))),
+            Err(e) => self.record("remove", &repo, &w.name, &t, Err(e)),
+        }
+        res
+    }
+
+    fn remove_timed(&self, id: i64, w: &Worktree, caller: Option<u32>, why: &str, t: &mut Timing) -> Result<Removed> {
+        let w = w.clone();
         let r = self.find_repo(&w.repo)?;
         if w.state == "creating" {
             ensure!(!self.is_busy(&format!("create:{}:{}", r.id, w.name.to_lowercase())), "'{}' is still being created", w.name);
@@ -689,7 +764,9 @@ impl Engine {
             let _ = git::run(&w.path, &["fsmonitor--daemon", "stop"]);
             let keep = caller.map(procs::ancestry).unwrap_or_default();
             stopped = procs::release(&w.path, &keep, Duration::from_secs(2), false)?;
+            t.lap("stop programs");
             archived = self.archive(&r, &w)?;
+            t.lap("archive");
             failpoint("archived");
             self.reg.set_state(id, "removing")?;
             // A rename fails as a whole while anything is open inside, so this never half-deletes.
@@ -718,8 +795,10 @@ impl Engine {
                 }));
             }
             failpoint("staged");
+            t.lap("move away");
         }
         self.finish_remove(&r, &w, &staged)?;
+        t.lap("delete");
         self.log("remove", &format!("{}/{} ({why}){}", r.name, w.name, if archived.is_some() { ", changes archived" } else { "" }));
         Ok(Removed { name: w.name, archived, stopped })
     }
@@ -744,15 +823,19 @@ impl Engine {
     /// Save what deleting the worktree would lose: changes to tracked files as a patch, untracked
     /// files as a tar, and commits no branch reaches as a ref.
     fn archive(&self, r: &Repo, w: &Worktree) -> Result<Option<PathBuf>> {
-        let d = &w.path;
+        self.archive_tree(r, &w.path, &w.name, &w.base, w.branch.as_deref(), &format!("{}-{}", w.name, w.id))
+    }
+
+    /// `archive` for any worktree of the repo; `slot` names its folder in the trash.
+    pub(crate) fn archive_tree(&self, r: &Repo, d: &Path, name: &str, base: &str, branch: Option<&str>, slot: &str) -> Result<Option<PathBuf>> {
         let head = git::rev(d, "HEAD").with_context(|| format!("git can't read {}, so it was left alone", d.display()))?;
         let patch = git::raw(d, &["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD"])?;
         let untracked = git::raw(d, &["ls-files", "-z", "--others", "--exclude-standard"])?;
-        let loose = !git::run(&r.path, &["rev-list", "-n", "1", &head, "--not", &w.base, "--branches", "--remotes", "--tags"])?.is_empty();
+        let loose = !git::run(&r.path, &["rev-list", "-n", "1", &head, "--not", base, "--branches", "--remotes", "--tags"])?.is_empty();
         if patch.is_empty() && untracked.is_empty() && !loose {
             return Ok(None);
         }
-        let dir = r.dir.join("trash").join(format!("{}-{}", w.name, w.id));
+        let dir = r.dir.join("trash").join(slot);
         cow::remove_tree(&dir)?;
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("changes.patch"), &patch)?;
@@ -766,18 +849,18 @@ impl Engine {
             res.with_context(|| format!("archive {}", p.display()))?;
         }
         t.into_inner()?.sync_all()?;
-        let info = serde_json::json!({ "repo": r.path, "name": w.name, "branch": w.branch, "head": head, "time": self.now() });
+        let info = serde_json::json!({ "repo": r.path, "name": name, "branch": branch, "head": head, "time": self.now() });
         std::fs::write(dir.join("info.json"), serde_json::to_vec_pretty(&info)?)?;
         // Keeps the commit from being garbage collected even after the branch is gone.
         git::run(&r.path, &["update-ref", &trash_ref(&dir), &head])?;
         for o in self.reg.trash()?.into_iter().filter(|t| t.path == dir) {
             self.reg.drop_trash(o.id)?;
         }
-        self.reg.add_trash(&r.id, &w.name, &dir, &head, w.branch.as_deref(), self.now())?;
+        self.reg.add_trash(&r.id, name, &dir, &head, branch, self.now())?;
         Ok(Some(dir))
     }
 
-    fn drop_archive(&self, dir: &Path) -> Result<()> {
+    pub(crate) fn drop_archive(&self, dir: &Path) -> Result<()> {
         match self.reg.trash()?.into_iter().find(|t| t.path == dir) {
             Some(t) => self.delete_trash(&t),
             None => Ok(()),
@@ -852,7 +935,7 @@ fn trash_ref(dir: &Path) -> String {
 }
 
 /// Virus scanners and indexers hold new files open for a moment.
-fn rename_retry(a: &Path, b: &Path, tries: u32) -> std::io::Result<()> {
+pub(crate) fn rename_retry(a: &Path, b: &Path, tries: u32) -> std::io::Result<()> {
     for _ in 1..tries {
         if std::fs::rename(a, b).is_ok() {
             return Ok(());

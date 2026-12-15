@@ -96,6 +96,21 @@ enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
+    /// Delete a worktree that git has but wtm didn't make; its changes go to the trash first
+    RemoveStray { path: PathBuf },
+    /// git fetch, so goldens can tell how far behind they are
+    Fetch { repo: Option<String> },
+    /// Time cloning with different thread counts, to set clone_threads
+    Bench {
+        #[arg(long)]
+        repo: Option<String>,
+        /// Thread counts to try
+        #[arg(long, value_delimiter = ',', default_value = "4,8,16,32,64")]
+        threads: Vec<usize>,
+        /// Files to clone each time
+        #[arg(long, default_value_t = 20000)]
+        files: usize,
+    },
     Pin { name: String, #[arg(long)] repo: Option<String> },
     Unpin { name: String, #[arg(long)] repo: Option<String> },
     /// Usage, repos and worktrees
@@ -117,11 +132,25 @@ enum Cmd {
     Trash(TrashCmd),
     /// What wtm did
     Log { #[arg(short, default_value_t = 30)] n: i64 },
+    /// How long creating, removing, golden builds and fetches took
+    Metrics {
+        #[arg(long, default_value_t = 30.0)]
+        days: f64,
+        /// Also list this many recent operations
+        #[arg(short, default_value_t = 10)]
+        n: usize,
+    },
     /// Show the settings, or change one: wtm config idle_hours 24
     Config { key: Option<String>, value: Option<String> },
     /// Add the Claude Code hooks
     Install { #[arg(value_parser = ["claude"])] what: String },
     Uninstall { #[arg(value_parser = ["claude"])] what: String },
+    /// Install the newest release from GitHub
+    Update {
+        /// Only say whether there is one
+        #[arg(long)]
+        check: bool,
+    },
     #[command(hide = true)]
     Hook { agent: String, event: String },
     /// Run the daemon in this window; other commands start it when needed
@@ -351,6 +380,53 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
+        Cmd::RemoveStray { path } => {
+            let r: Removed = call(&Request::RemoveStray { path: cow::clean(&path), pid })?;
+            if js { show(json!(r)) } else {
+                for p in &r.stopped { println!("Stopped {} ({})", p.name, p.pid) }
+                match r.archived {
+                    Some(p) => println!("Removed {}. Its changes are in {}", r.name, p.display()),
+                    None => println!("Removed {}", r.name),
+                }
+            }
+        }
+        Cmd::Fetch { repo } => {
+            let key = repo_key(repo)?;
+            let s: Status = call(&Request::Fetch { repo: key.clone() })?;
+            let r = s.repos.into_iter().find(|r| r.repo.id == key || r.repo.name.eq_ignore_ascii_case(&key) || cow::path_key(&r.repo.path) == cow::path_key(&PathBuf::from(&key)));
+            if js { show(json!(r)) } else if let Some(r) = r {
+                for g in r.goldens.iter().filter(|g| g.state == "ready") { println!("golden {:<20} {}", g.branch, behind(g)) }
+            }
+        }
+        Cmd::Bench { repo, threads, files } => {
+            let runs: Vec<wtm_core::spare::BenchRun> = call(&Request::Bench { repo: repo_key(repo)?, threads, files })?;
+            if js { show(json!(runs)) } else {
+                let best = runs.iter().min_by_key(|r| r.ms).map(|r| r.threads);
+                for r in &runs {
+                    println!("{:>3} threads  {:>6} files in {:>5.1} s  {:>6.0} files/s  whole tree about {:.0} s{}", r.threads, r.files, r.ms as f64 / 1000.0,
+                        r.files as f64 / (r.ms.max(1) as f64 / 1000.0), r.whole_s, if Some(r.threads) == best { "  <- fastest" } else { "" });
+                }
+                if let Some(b) = best { println!("\nTo use it: wtm config clone_threads {b}") }
+            }
+        }
+        Cmd::Metrics { days, n } => {
+            let r: wtm_core::metrics::Report = call(&Request::Metrics { days, recent: n })?;
+            if js { show(json!(r)) } else {
+                let secs = |ms: u64| format!("{:.1} s", ms as f64 / 1000.0);
+                if r.summary.is_empty() { println!("Nothing recorded in the last {days} days") }
+                for s in &r.summary {
+                    println!("{:<13} {:>4} done{}  last {}  median {}  95% {}  slowest {}", s.op, s.count - s.failed,
+                        if s.failed > 0 { format!(", {} failed", s.failed) } else { String::new() }, secs(s.last_ms), secs(s.median_ms), secs(s.p95_ms), secs(s.max_ms));
+                    if !s.phases.is_empty() {
+                        println!("{:<13} median of each step: {}", "", s.phases.iter().map(|(p, ms)| format!("{p} {}", secs(*ms))).collect::<Vec<_>>().join(", "));
+                    }
+                }
+                if !r.recent.is_empty() { println!() }
+                for m in &r.recent {
+                    println!("{:>7}  {:<13} {:>8}  {} {}{}", age(m.time), m.op, secs(m.ms), m.repo, m.subject, if m.ok { String::new() } else { format!("  FAILED: {}", m.detail) });
+                }
+            }
+        }
         Cmd::Pin { name, repo } => call::<Value>(&Request::Pin { id: find(&name, repo)?.id, on: true }).map(|_| ())?,
         Cmd::Unpin { name, repo } => call::<Value>(&Request::Pin { id: find(&name, repo)?.id, on: false }).map(|_| ())?,
         Cmd::Status { measure } => {
@@ -421,6 +497,23 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
+        Cmd::Update { check } => {
+            use wtm_core::update;
+            let latest = update::check()?;
+            if js && (check || latest.is_none()) {
+                show(json!({ "current": update::current(), "latest": latest }));
+                return Ok(());
+            }
+            let Some(r) = latest else { println!("wtm {} is the newest", update::current()); return Ok(()) };
+            if check {
+                println!("wtm {} is available (this is {}): {}", r.version, update::current(), r.page);
+                return Ok(());
+            }
+            update::install(&r)?;
+            if js { show(json!({ "current": update::current(), "installed": r })) } else {
+                println!("Updated to wtm {}. The daemon restarts once it is idle; start wtm-tray again to use its new version.", r.version);
+            }
+        }
         Cmd::Install { .. } => {
             hooks::install(&ipc::wtm_exe()?)?;
             println!("Installed in {}", hooks::settings_path().display());
@@ -464,6 +557,18 @@ fn print_inspection(i: &Inspection) {
     }
 }
 
+fn behind(g: &Golden) -> String {
+    let b = match g.behind {
+        Some(0) => "up to date".into(),
+        Some(n) => format!("{n} commit{} behind", if n > 1 { "s" } else { "" }),
+        None => String::new(),
+    };
+    match g.spares {
+        Some(n) if n > 0 => format!("{b}, {n} ready-made worktree{}", if n > 1 { "s" } else { "" }),
+        _ => b,
+    }
+}
+
 fn print_status(s: &Status) {
     if let Some(e) = &s.error { println!("! {e}") }
     for a in &s.alerts { println!("! {a}") }
@@ -471,10 +576,14 @@ fn print_status(s: &Status) {
     for r in &s.repos {
         println!("\n{}  {}", r.repo.name, r.repo.path.display());
         println!("  {} of {} used{}", gb(r.exclusive), r.quota.map_or("no quota".into(), |q| format!("the {} quota", gb(q))), r.fits.map(|n| format!("; about {n} more fit")).unwrap_or_default());
-        for g in &r.goldens { println!("  golden {:<20} {} {}", g.branch, &g.commit[..10], if g.state == "ready" { "" } else { &g.state }) }
+        for g in &r.goldens { println!("  golden {:<20} {} {}", g.branch, &g.commit[..10], if g.state == "ready" { behind(g) } else { g.state.clone() }) }
         for w in &r.worktrees {
             println!("  {:<24} {:>10} own {:>10} shared  {:<7} active {:>6}  {}{}", w.name,
                 w.exclusive.map_or("?".into(), gb), w.shared.map_or("?".into(), gb), w.creator, age(w.last_activity), w.state, if w.pinned { ", pinned" } else { "" });
+        }
+        for x in &r.strays {
+            println!("  not made by wtm: {}  {} {}{}  (wtm remove-stray to delete)", x.path.display(), x.branch.as_deref().unwrap_or("detached"),
+                x.exclusive.map_or("size not measured yet".into(), gb), if x.dirty == Some(true) { ", has changes" } else { "" });
         }
     }
 }

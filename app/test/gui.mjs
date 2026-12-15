@@ -159,6 +159,31 @@ try {
     await click('Pin', row('faster-search')); await has('(pinned)'); await sleep(300); await shot('07-repo');
     assert(status().repos[0].worktrees.find(w => w.name === 'faster-search').pinned);
   });
+  await step('strays and fetch', async () => {
+    const repo = status().repos[0].repo.path, up = path.join(tmp, 'upstream'), stray = path.join(repo, '.claude', 'worktrees', 'quick-fix');
+    // What Claude Code makes without wtm's hooks: a plain checkout.
+    git(repo, 'worktree', 'add', '-q', '-b', 'worktree-quick-fix', stray);
+    fs.writeFileSync(path.join(stray, 'scratch.txt'), 'not committed\n');
+    git(tmp, 'clone', '-q', repo, up);
+    for (const i of [1, 2, 3]) { fs.writeFileSync(path.join(up, `up${i}.txt`), 'x'); git(up, 'add', '-A'); git(up, 'commit', '-qm', `upstream ${i}`); }
+    git(repo, 'remote', 'add', 'origin', up);
+    await has('Not made by wtm'); await has('quick-fix');
+    await has('has changes', 30000);                                     // measured by the background loop
+    await click('Fetch'); await has('Fetched. Behind: main by 3', 60000); await has('Refresh (3 behind)');
+    assert.equal(status().repos[0].goldens[0].behind, 3);
+    await js(`$('toast').textContent = ''; document.querySelector('#main').scrollTop = 0`); await shot('07b-strays-fetch');
+    await js(`[...document.querySelectorAll('h2')].find(e => e.innerText === 'Goldens').scrollIntoView({ block: 'center' })`); await shot('07d-behind');
+    await click(`Delete ${stray}`); await has('Delete quick-fix?'); await shot('07c-delete-stray');
+    await click('Delete', 'document.querySelector("dialog")'); await has('quick-fix deleted. Its changes are in the trash', 60000);
+    assert(!fs.existsSync(stray)); assert.equal(status().repos[0].strays.length, 0);
+    git(repo, 'remote', 'remove', 'origin');
+  });
+  await step('activity', async () => {
+    await click('Activity'); await has('Create a worktree'); await has('Median per step: prepare'); await shot('14-activity');
+    await js(`document.querySelector('select[aria-label=Show]').value = 'failed'; document.querySelector('select[aria-label=Show]').dispatchEvent(new Event('change'))`);
+    await has('Nothing logged.');
+    await js(`logFilter = 'all'; $('toast').textContent = ''; go({ page: 'repo', id: S.repos[0].repo.id })`);
+  });
   await step('cancel keeps, delete removes', async () => {
     await click('Delete fix-login'); await has('Delete fix-login?'); await shot('08-delete'); await click('Cancel', 'document.querySelector("dialog")'); await sleep(300);
     assert(status().repos[0].worktrees.some(w => w.name === 'fix-login'));
@@ -166,7 +191,7 @@ try {
     assert(!status().repos[0].worktrees.some(w => w.name === 'fix-login'));
   });
   await step('restore from the trash', async () => {
-    await click('Trash (1)'); await has('Uncommitted work from deleted'); await shot('09-trash'); await click('Restore'); await has('fix-login is back', 60000);
+    await click('Trash (2)'); await has('Uncommitted work from deleted'); await shot('09-trash'); await click('Restore'); await has('fix-login is back', 60000);
     const w = status().repos[0].worktrees.find(w => w.name === 'fix-login');
     assert.match(fs.readFileSync(path.join(w.path, 'src', 'Shop.Part03', 'C1.cs'), 'utf8'), /class Y/);
   });

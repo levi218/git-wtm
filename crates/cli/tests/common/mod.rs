@@ -192,6 +192,11 @@ impl Env {
             disk.sort();
             assert_eq!(want, disk, "the disk and the registry disagree");
             assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().count(), 0, "tmp is not empty");
+            let ready: Vec<String> = r["goldens"].as_array().unwrap().iter().map(|g| format!("{}-", g["id"])).collect();
+            for e in std::fs::read_dir(dir.join("spare")).into_iter().flatten() {
+                let n = e.unwrap().file_name().to_string_lossy().into_owned();
+                assert!(ready.iter().any(|p| n.starts_with(p.as_str())), "spare {n} belongs to no golden");
+            }
             for w in &have {
                 git(Path::new(w), &["status", "--porcelain"]);
             }

@@ -4786,7 +4786,7 @@ dependencies = [
 
 [[package]]
 name = "wtm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4796,13 +4796,14 @@ dependencies = [
 
 [[package]]
 name = "wtm-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "junction",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "sysinfo",
  "tar",
  "tempfile",
@@ -4812,7 +4813,7 @@ dependencies = [
 
 [[package]]
 name = "wtm-tray"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -4821,6 +4822,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
+ "windows-sys 0.59.0",
  "wtm-core",
 ]
 
