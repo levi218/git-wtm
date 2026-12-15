@@ -1,28 +1,29 @@
 {
  "took": {
-  "start with nothing set up": 0.867,
-  "a wrong folder gives a clear message": 0.316,
-  "wizard: inspect": 5.628,
-  "wizard: a main solution is optional": 3.656,
-  "wizard: review shows the commands": 2.43,
-  "wizard: run": 17.521,
-  "wizard: finish": 1.608,
-  "create worktrees": 7.229,
-  "pin": 1.19,
-  "strays and fetch": 7.62,
-  "activity": 0.522,
-  "cancel keeps, delete removes": 1.694,
-  "restore from the trash": 1.774,
-  "repo settings": 0.958,
-  "machine settings and hooks": 1.712,
-  "clean up: plan, then nothing to do": 0.123,
-  "dark and narrow": 9.551,
-  "the tray keeps the daemon alive": 1.034,
-  "a second start only shows the first window": 0.038,
-  "remove the repo": 1.82
+  "start with nothing set up": 0.387,
+  "a wrong folder gives a clear message": 0.145,
+  "wizard: inspect": 2.516,
+  "wizard: a main solution is optional": 0.968,
+  "wizard: review shows the commands": 1.073,
+  "wizard: run": 5.203,
+  "wizard: finish": 0.689,
+  "create worktrees": 4.197,
+  "pin": 1.11,
+  "icons explain themselves; errors show as red notes": 1.288,
+  "strays and fetch": 11.708,
+  "activity": 0.516,
+  "cancel keeps, delete removes": 1.554,
+  "restore from the trash": 1.275,
+  "repo settings": 0.622,
+  "machine settings and hooks": 2.503,
+  "clean up: plan, then nothing to do": 0.406,
+  "dark and narrow": 8.912,
+  "the tray keeps the daemon alive": 5.202,
+  "a second start only shows the first window": 0.027,
+  "remove the repo": 2.34
  },
  "mem": [
-  33,
-  25
+  32,
+  15
  ]
 }

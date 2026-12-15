@@ -42,6 +42,9 @@ pub struct Config {
     /// Threads that clone files at once (0 = one per processor, up to 16). With a virus scanner that
     /// makes each file slow, more can help; `wtm bench` measures it.
     pub clone_threads: usize,
+    /// Nobody is at the machine once it has had no keyboard or mouse input for this long. Only then
+    /// are goldens refreshed and the disk file compacted (unless space runs low).
+    pub away_minutes: f64,
 }
 
 impl Default for Config {
@@ -51,7 +54,7 @@ impl Default for Config {
             session_grace_minutes: 60.0, evict_grace_minutes: 10.0, trash_days: 14.0,
             orphan_grace_minutes: 60.0, gc_interval_seconds: 60, max_builds: 2,
             refresh_after_commits: 1, disk_file: None, auto_compact: true, host_floor_gb: 10.0, fsmonitor: true,
-            auto_update: true, spare_worktrees: 1, clone_threads: 0,
+            auto_update: true, spare_worktrees: 1, clone_threads: 0, away_minutes: 5.0,
         }
     }
 }
@@ -80,7 +83,7 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         for (n, v) in [("free_floor_gb", self.free_floor_gb), ("idle_hours", self.idle_hours), ("host_floor_gb", self.host_floor_gb),
             ("session_grace_minutes", self.session_grace_minutes), ("evict_grace_minutes", self.evict_grace_minutes),
-            ("trash_days", self.trash_days), ("orphan_grace_minutes", self.orphan_grace_minutes)] {
+            ("trash_days", self.trash_days), ("orphan_grace_minutes", self.orphan_grace_minutes), ("away_minutes", self.away_minutes)] {
             anyhow::ensure!(v.is_finite() && v >= 0.0, "{n} must be zero or more");
         }
         anyhow::ensure!(self.max_builds >= 1, "max_builds must be at least 1");

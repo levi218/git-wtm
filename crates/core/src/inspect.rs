@@ -139,10 +139,10 @@ pub fn inspect(picked: &Path, eng: Option<&Engine>) -> Result<Inspection> {
         add("Submodules", Warning, "submodule folders stay empty in new worktrees; add 'git submodule update --init' to post_create".into());
     }
     if std::fs::read_to_string(path.join(".gitattributes")).unwrap_or_default().contains("filter=lfs") {
-        add("Git LFS", Warning, "files are cloned from the golden; branches with other LFS files download them on create".into());
+        add("Git LFS", Warning, "files are cloned from the base checkout; branches with other LFS files download them on create".into());
     }
     if git::run(&path, &["config", "--get", "core.sparseCheckout"]).unwrap_or_default() == "true" {
-        add("Sparse checkout", Blocker, "not supported: the golden would miss files".into());
+        add("Sparse checkout", Blocker, "not supported: the base checkout would miss files".into());
     }
     let longest = git::run(&path, &["ls-files"])?.lines().map(|l| l.chars().count()).max().unwrap_or(0);
     // <root>\<repo, 27>\wt\<name, up to 64>\<file>

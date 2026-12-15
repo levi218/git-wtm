@@ -58,7 +58,7 @@ const has = (s, ms) => until(`text "${s}"`, `document.body.innerText.includes(${
 async function click(label, scope = 'document') {
   const find = `[...${scope}.querySelectorAll('button, label')].find(b => (b.innerText.trim() === ${JSON.stringify(label)} || b.getAttribute('aria-label') === ${JSON.stringify(label)}) && !b.disabled)`;
   await until(`button ${label}`, `!!(${find})`);
-  const p = await js(`(() => { const b = ${find}; b.scrollIntoView({ block: 'nearest' }); const r = b.getBoundingClientRect(); const x = r.x + Math.min(r.width / 2, 12), y = r.y + r.height / 2; return { x, y, hit: b.contains(document.elementFromPoint(x, y)) }; })()`);
+  const p = await js(`(() => { const b = ${find}; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const x = r.x + Math.min(r.width / 2, 12), y = r.y + r.height / 2; return { x, y, hit: b.contains(document.elementFromPoint(x, y)) }; })()`);
   assert(p.hit, `${label} is covered`);
   for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', clickCount: 1 });
 }
@@ -122,9 +122,9 @@ try {
     await js(`Object.assign(wiz.o, { custom: ${JSON.stringify(path.join(base, 'wt'))}, root: ${JSON.stringify(path.join(base, 'wt'))} }); drawMain()`); await until('own folder', `document.querySelector('#f-Dev-Drive').value.endsWith('gui\\\\wt')`);
     await js(`[...document.querySelectorAll('.checks label')].find(l => l.innerText.includes('shop-checkout')).querySelector('input').click()`);
     await has('Suggested: 10 GB'); await has('Add a repo');
-    assert.equal(await js(`document.querySelector('#f-Quota-GB-').value`), '10');
-    await fill('#f-Quota-GB-', '9000'); await has('more than the drive has left');
-    await fill('#f-Quota-GB-', '12'); await js(`document.querySelector('#f-Quota-GB-').scrollIntoView({ block: 'center' })`); await shot('03b-quota');
+    assert.equal(await js(`document.querySelector('#f-Worktree-space-limit-GB-').value`), '10');
+    await fill('#f-Worktree-space-limit-GB-', '9000'); await has('more than the drive has left');
+    await fill('#f-Worktree-space-limit-GB-', '12'); await js(`document.querySelector('#f-Worktree-space-limit-GB-').scrollIntoView({ block: 'center' })`); await shot('03b-quota');
     await js(`document.querySelector('#main').scrollTop = 0`); await shot('03-inspect');
   });
   // Output the checkout already has. Nothing is built unless asked for.
@@ -139,15 +139,17 @@ try {
     assert(!fs.existsSync(path.join(base, 'shop')), 'nothing may happen before Start');
   });
   await step('wizard: run', async () => {
-    await click('Start'); await has('Running', 20000); await sleep(1500); await shot('05-running');
+    await click('Start'); await until('a running step', `!!document.querySelector('.steps .st.running')`, 20000); await sleep(1500); await shot('05-running');
     await has('Finish to keep this setup', 400000); await shot('06-done');
     assert(fs.existsSync(env.WTM_CLAUDE_SETTINGS), 'hooks are installed');
     assert.equal(git(src, 'status', '--porcelain') + fs.readFileSync(path.join(src, '.git', 'config'), 'utf8'), before, 'the original folder is unchanged');
   });
-  await step('wizard: finish', async () => { await click('Finish'); await has('New worktree'); await has('feature/checkout'); assert.equal(status().repos.length, 1); assert.equal(status().repos[0].repo.settings.quota_gb, 12); });
-  const add = async name => { await click('New worktree'); await fill('#ask', name); await click('Create', 'document.querySelector("dialog")'); await has(`${name} is ready after`, 120000); return js(`document.querySelector('#toast').innerText`); };
+  await step('wizard: finish', async () => { await click('Finish'); await until('the New worktree button', `!!document.querySelector('[aria-label="New worktree"]')`); await has('feature/checkout'); assert.equal(status().repos.length, 1); assert.equal(status().repos[0].repo.settings.quota_gb, 12); });
+  let dialogShot = false;
+  const add = async name => { await click('New worktree'); await fill('#ask', name); if (!dialogShot) { dialogShot = true; await shot('08b-new-worktree'); } await click('Create', 'document.querySelector("dialog")'); await has(`${name} is ready after`, 120000); return js(`document.querySelector('#toast').innerText`); };
   await step('create worktrees', async () => {
     for (const x of ['fix-login', 'dark-mode', 'faster-search']) console.log('   ' + await add(x));
+    assert.equal(await js(`$('toast').className`), 'ok', 'a done note is marked as done');
     const w = status().repos[0].worktrees.find(w => w.name === 'fix-login');
     assert.equal(fs.statSync(path.join(w.path, 'src', 'Shop.Part00', 'bin', 'Shop.Part00.dll')).size, 3 << 20, 'the build output came along');
     assert.equal(git(w.path, 'branch', '--show-current'), 'fix-login');
@@ -156,8 +158,17 @@ try {
     wtm('status'); await js(`call('measure').then(refresh)`);
   });
   await step('pin', async () => {
-    await click('Pin', row('faster-search')); await has('(pinned)'); await sleep(300); await shot('07-repo');
+    await click('Pin faster-search'); await until('pinned mark', `!!${row('faster-search')}.querySelector('.pinned')`); await sleep(300); await shot('07-repo');
     assert(status().repos[0].worktrees.find(w => w.name === 'faster-search').pinned);
+  });
+  await step('icons explain themselves; errors show as red notes', async () => {
+    const p = await js(`(() => { const r = document.querySelector('[aria-label="Delete fix-login"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }); await sleep(600);
+    assert.equal(await js(`getComputedStyle(document.querySelector('[aria-label="Delete fix-login"]'), '::after').display`), 'block', 'the tooltip shows on hover');
+    await shot('07e-tooltip'); await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+    await click('New worktree'); await fill('#ask', 'fix-login'); await click('Create', 'document.querySelector("dialog")');
+    await until('an error note', `$('toast').className === 'error' && $('toast').innerText.length > 0`, 30000); await shot('07f-error');
+    await js(`$('toast').textContent = ''`);
   });
   await step('strays and fetch', async () => {
     const repo = status().repos[0].repo.path, up = path.join(tmp, 'upstream'), stray = path.join(repo, '.claude', 'worktrees', 'quick-fix');
@@ -167,14 +178,19 @@ try {
     git(tmp, 'clone', '-q', repo, up);
     for (const i of [1, 2, 3]) { fs.writeFileSync(path.join(up, `up${i}.txt`), 'x'); git(up, 'add', '-A'); git(up, 'commit', '-qm', `upstream ${i}`); }
     git(repo, 'remote', 'add', 'origin', up);
-    await has('Not made by wtm'); await has('quick-fix');
+    await has('Not managed by Worktree Manager'); await has('quick-fix');
     await has('has changes', 30000);                                     // measured by the background loop
-    await click('Fetch'); await has('Fetched. Behind: main by 3', 60000); await has('Refresh (3 behind)');
+    await until('the repo list marks the stray', `!!document.querySelector('#side .stray-mark')`, 30000);
+    assert(!(await js(`$('top').innerText.includes('didn')`)), 'the stray warning is in the repo list, not the top bar');
+    { const p = await js(`(() => { const r = document.querySelector('#side .stray-mark').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }); await sleep(600); await shot('07g-stray-mark'); await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 }); }
+    await click('Fetch'); await has('Fetched. Behind: main by 3', 60000); await shot('07i-info-toast'); await has('3 commits behind');
     assert.equal(status().repos[0].goldens[0].behind, 3);
     await js(`$('toast').textContent = ''; document.querySelector('#main').scrollTop = 0`); await shot('07b-strays-fetch');
-    await js(`[...document.querySelectorAll('h2')].find(e => e.innerText === 'Goldens').scrollIntoView({ block: 'center' })`); await shot('07d-behind');
+    await js(`[...document.querySelectorAll('h2')].find(e => e.innerText.trim() === 'Base checkouts').scrollIntoView({ block: 'center' })`); await shot('07d-behind');
+    await click('Add a base checkout'); await has('Add a base checkout'); await shot('07j-add-base'); await click('Cancel', 'document.querySelector("dialog")'); await sleep(300);
     await click(`Delete ${stray}`); await has('Delete quick-fix?'); await shot('07c-delete-stray');
-    await click('Delete', 'document.querySelector("dialog")'); await has('quick-fix deleted. Its changes are in the trash', 60000);
+    await click('Delete', 'document.querySelector("dialog")'); await has('quick-fix deleted. Its changes are in the archive', 60000);
     assert(!fs.existsSync(stray)); assert.equal(status().repos[0].strays.length, 0);
     git(repo, 'remote', 'remove', 'origin');
   });
@@ -187,27 +203,31 @@ try {
   await step('cancel keeps, delete removes', async () => {
     await click('Delete fix-login'); await has('Delete fix-login?'); await shot('08-delete'); await click('Cancel', 'document.querySelector("dialog")'); await sleep(300);
     assert(status().repos[0].worktrees.some(w => w.name === 'fix-login'));
-    await click('Delete fix-login'); await click('Delete', 'document.querySelector("dialog")'); await has('Its changes are in the trash', 60000);
+    await click('Delete fix-login'); await click('Delete', 'document.querySelector("dialog")'); await has('Its changes are in the archive', 60000);
     assert(!status().repos[0].worktrees.some(w => w.name === 'fix-login'));
   });
   await step('restore from the trash', async () => {
-    await click('Trash (2)'); await has('Uncommitted work from deleted'); await shot('09-trash'); await click('Restore'); await has('fix-login is back', 60000);
+    await click('Archive (2)'); await has('Uncommitted work from deleted'); await shot('09-trash'); await click('Restore fix-login'); await has('fix-login is back', 60000);
     const w = status().repos[0].worktrees.find(w => w.name === 'fix-login');
     assert.match(fs.readFileSync(path.join(w.path, 'src', 'Shop.Part03', 'C1.cs'), 'utf8'), /class Y/);
   });
   await step('repo settings', async () => {
-    await js(`go({ page: 'repo', id: S.repos[0].repo.id })`); await click('Settings'); await fill('#f-Quota-GB-', '7'); await shot('10-settings'); await click('Save'); await has('Saved.');
+    await js(`go({ page: 'repo', id: S.repos[0].repo.id })`); await click('Repo settings'); await fill('#f-Worktree-space-limit-GB-', '7'); await shot('10-settings'); await click('Save'); await has('Saved.');
     assert.equal(status().repos[0].repo.settings.quota_gb, 7);
   });
   await step('machine settings and hooks', async () => {
-    await click('Machine settings'); await has('Disk file'); await fill('#f-Idle-limit-hours-', '36'); await click('Save'); await sleep(500); await shot('11-machine');
+    await click('Settings'); await has('Disk file'); await fill('#f-Idle-limit-hours-', '36'); await fill('#f-Away-after-minutes-', '12'); await click('Save'); await sleep(500); await shot('11-machine');
     assert.match(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'), /idle_hours = 36/);
-    await click('Uninstall hooks'); await has('Not installed'); await click('Install hooks'); await has('Installed.');
-    if (await js(`!!document.body.innerText.includes('Off. Housekeeping')`)) { // leave a real entry alone
-      await click('Start with Windows'); await has('On. wtm starts in the tray'); await click('Don’t start with Windows'); await has('Off. Housekeeping');
+    assert.match(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'), /away_minutes = 12/);
+    await fill('#f-New-size-GB-', '10'); await has('It can only grow'); await fill('#f-New-size-GB-', '80'); await has('grows only as data is written');
+    await js(`document.querySelector('#f-New-size-GB-').scrollIntoView({ block: 'center' })`); await shot('11b-drive');
+    await click('Resize'); await has('Resize the Dev Drive to 80 GB?'); await shot('11c-resize-confirm'); await click('Cancel', 'document.querySelector("dialog")'); await sleep(300);
+    await click('Uninstall hooks'); await has('Hooks not installed'); await click('Install hooks'); await has('Hooks installed.');
+    if (await js(`!!document.body.innerText.includes('Off. Cleanup runs')`)) { // leave a real entry alone
+      await click('Start with Windows'); await has('On. Worktree Manager starts in the tray'); await click('Don’t start with Windows'); await has('Off. Cleanup runs');
     }
   });
-  await step('clean up: plan, then nothing to do', async () => { await js(`go({ page: 'repo', id: S.repos[0].repo.id })`); await click('Clean up'); await has('Nothing to remove'); });
+  await step('clean up: plan, then nothing to do', async () => { await js(`go({ page: 'repo', id: S.repos[0].repo.id })`); await click('Clean up'); await has('Nothing to delete'); await shot('16-nothing-to-delete'); });
   await step('dark and narrow', async () => {
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }); await sleep(8200); await shot('12-dark');
     await send('Emulation.setDeviceMetricsOverride', { width: 760, height: 480, deviceScaleFactor: 1, mobile: false }); await sleep(200);
@@ -215,13 +235,13 @@ try {
     await shot('13-narrow');
     await send('Emulation.setDeviceMetricsOverride', { width: 1080, height: 720, deviceScaleFactor: 2, mobile: false });
   });
-  await step('the tray keeps the daemon alive', async () => { wtm('daemon', 'stop'); await sleep(1000); await has('New worktree'); await until('daemon back', `call('ping').then(() => true, () => false)`); });
+  await step('the tray keeps the daemon alive', async () => { wtm('daemon', 'stop'); await sleep(1000); await until('the New worktree button', `!!document.querySelector('[aria-label="New worktree"]')`); await until('daemon back', `call('ping').then(() => true, () => false)`); });
   await step('a second start only shows the first window', async () => {
     const t = Date.now(), r = spawnSync(path.join(bin, 'wtm-tray.exe'), [], { env, timeout: 15000 });
     assert.equal(r.status, 0, 'the second copy should have ended'); assert(Date.now() - t < 15000); assert.equal(app.exitCode, null);
   });
   await step('remove the repo', async () => {
-    await js(`go({ page: 'settings', id: S.repos[0].repo.id })`); await click('Remove repo'); await click('Remove', 'document.querySelector("dialog")'); await has('No repos yet', 120000);
+    await js(`go({ page: 'settings', id: S.repos[0].repo.id })`); await click('Remove repo'); await has('Remove shop from Worktree Manager?'); await shot('17-remove-repo'); await click('Remove', 'document.querySelector("dialog")'); await has('No repos yet', 120000);
     assert.equal(status().repos.length, 0); assert(fs.existsSync(path.join(base, 'shop', '.git')), 'the checkout stays');
   });
   assert.deepEqual(errors, [], 'no errors in the page');

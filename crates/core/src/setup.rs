@@ -165,6 +165,8 @@ pub fn plan(eng: &Engine, c: &Choices) -> Result<Plan> {
         ensure!(c.root.to_string_lossy().to_uppercase().starts_with(&format!("{}:", d.letter)), "the wtm folder must be on the new drive {}:", d.letter);
         ensure!(estimate < d.size_gb * GB, "the repo needs about {} GB, more than the new drive holds", estimate / GB + 1);
         v.push(step("drive", format!("Create the Dev Drive {}: ({} GB)", d.letter, d.size_gb), d.commands(), true));
+        warnings.push(format!("Dev Drive size: {} GB can be made bigger later, but never smaller, because ReFS drives can't shrink{}", d.size_gb,
+            if d.fixed { ". A fixed-size disk file takes all of it on its drive now" } else { ". The disk file only takes the space that is used" }));
     } else if resumed.is_none() {
         let fs = cow::volume_info(&c.root)?.0;
         ensure!(fs == "ReFS", "{} is on an {fs} drive; wtm needs a Dev Drive", c.root.display());
@@ -182,10 +184,10 @@ pub fn plan(eng: &Engine, c: &Choices) -> Result<Plan> {
     let gb = |n: u64| n as f64 / GB as f64;
     // A resumed setup has used part of the room already.
     if resumed.is_none() && quota_gb > gb(advice.room_bytes) {
-        warnings.push(format!("Quota: {quota_gb} GB is more than the {:.1} GB the drive has left for worktrees. wtm then removes idle ones earlier, to keep {} GB free", gb(advice.room_bytes), eng.config().free_floor_gb));
+        warnings.push(format!("Worktree space limit: {quota_gb} GB is more than the {:.1} GB the drive has left for worktrees. wtm then deletes idle ones earlier, to keep {} GB free", gb(advice.room_bytes), eng.config().free_floor_gb));
     }
     if quota_gb < gb(advice.rebuilt_bytes) {
-        warnings.push(format!("Quota: a worktree that rebuilds everything takes about {:.1} GB, more than the {quota_gb} GB quota", gb(advice.rebuilt_bytes)));
+        warnings.push(format!("Worktree space limit: a worktree that rebuilds everything takes about {:.1} GB, more than the {quota_gb} GB limit", gb(advice.rebuilt_bytes)));
     }
     let mut enroll = vec![format!("wtm enroll {}", dest.display()), format!("wtm repo quota {} {quota_gb}", dest.file_name().unwrap_or_default().to_string_lossy())];
     enroll.extend(eng.git_settings().iter().map(|(k, x)| format!("git config --local {k} {x}")));
@@ -193,7 +195,7 @@ pub fn plan(eng: &Engine, c: &Choices) -> Result<Plan> {
     for b in &goldens {
         let mut cmds = vec!["clone the checkout with its build output, without uncommitted changes".into(), format!("git reset --hard {b}")];
         cmds.extend(s.build.iter().map(|l| format!("{l}   (setup goes on if this fails)")));
-        v.push(step(&format!("golden:{b}"), format!("Make the golden of {b}"), cmds, false));
+        v.push(step(&format!("golden:{b}"), format!("Make the base checkout of {b}"), cmds, false));
     }
     for w in &c.migrate {
         let f = i.worktrees.iter().find(|f| cow::path_key(&f.path) == cow::path_key(w)).with_context(|| format!("{} is not a worktree of this repo", w.display()))?;
@@ -447,7 +449,7 @@ pub fn undo(eng: &Engine, source: &Path) -> Result<Vec<String>> {
         if !kept && std::fs::read_dir(r.dir.join("trash")).is_ok_and(|mut d| d.next().is_none()) {
             cow::remove_tree(&r.dir)?;
         }
-        out.push("removed the goldens and worktrees".into());
+        out.push("removed the base checkouts and worktrees".into());
     }
     if j.copied {
         cow::remove_tree(&j.dest)?;
@@ -474,7 +476,7 @@ pub fn undo(eng: &Engine, source: &Path) -> Result<Vec<String>> {
         }
     }
     if kept {
-        out.push("changes from migrated worktrees are in the wtm trash; the originals were never touched".into());
+        out.push("changes from migrated worktrees are in the wtm archive; the originals were never touched".into());
     }
     std::fs::remove_file(journal_path(source))?;
     eng.log("setup-undo", &source.display().to_string());

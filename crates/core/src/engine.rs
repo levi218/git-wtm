@@ -347,7 +347,7 @@ impl Engine {
     pub fn refresh_golden(&self, repo: &str, branch: &str) -> Result<Golden> {
         let r = self.find_repo(repo)?;
         self.root()?;
-        let _busy = self.claim(format!("golden:{}:{branch}", r.id)).context("this golden is already being built")?;
+        let _busy = self.claim(format!("golden:{}:{branch}", r.id)).context("this base checkout is already being built")?;
         let commit = git::branch_tip(&r.path, branch)?;
         let old = self.reg.goldens(&r.id)?.into_iter().find(|g| g.branch == branch && g.state == "ready");
         let sound = |g: &Golden| g.path.exists() && self.check_golden(g).is_ok();
@@ -380,7 +380,7 @@ impl Engine {
                 self.log("golden-failed", &format!("{} {branch}: {e:#}", r.name));
                 self.record("golden", &r.name, branch, &tm, Err(&e));
                 let _ = self.delete_golden(&r, &g);
-                return Err(e.context(format!("making the golden of {branch}")));
+                return Err(e.context(format!("making the base checkout of {branch}")));
             }
         };
         if let Some(n) = &note {
@@ -395,7 +395,7 @@ impl Engine {
         tm.lap(if parent.is_some() { "clone and build" } else { "copy and build" });
         let how = match (&note, parent.is_some()) {
             (Some(_), _) => format!("at {}; its build failed", &commit[..10]),
-            (None, true) => format!("at {}, cloned from the previous golden", &commit[..10]),
+            (None, true) => format!("at {}, cloned from the previous base checkout", &commit[..10]),
             (None, false) => format!("at {}, from the main checkout", &commit[..10]),
         };
         self.record("golden", &r.name, branch, &tm, Ok(&how));
@@ -441,7 +441,7 @@ impl Engine {
             note.get_or_insert(format!("the build changes tracked files, or leaves files git doesn't ignore; they were put back:\n{list}"));
             git::run(&g.path, &["reset", "--quiet", "--hard"])?;
             git::run(&g.path, &["clean", "-ffdq"])?;
-            ensure!(status()?.is_empty(), "the golden doesn't stay clean in git:\n{list}");
+            ensure!(status()?.is_empty(), "the base checkout doesn't stay clean in git:\n{list}");
         }
         std::fs::write(git::git_dir(&g.path)?.join(EOL_FILE), git::eol_settings(&g.path))?;
         // Store fresh file stats in the index; every clone copies it.
@@ -490,7 +490,7 @@ impl Engine {
         let dirty = git::run(&g.path, &["status", "--porcelain", "--untracked-files=normal"])?;
         ensure!(
             dirty.is_empty(),
-            "the golden of {} has files that don't belong there; run 'wtm golden refresh' to rebuild it:\n{}",
+            "the base checkout of {} has files that don't belong there; run 'wtm base refresh' to rebuild it:\n{}",
             g.branch, dirty.lines().take(10).collect::<Vec<_>>().join("\n")
         );
         self.check_golden_eol(g)
@@ -501,7 +501,7 @@ impl Engine {
         let built = std::fs::read_to_string(git::git_dir(&g.path)?.join(EOL_FILE)).unwrap_or_default();
         ensure!(
             built == git::eol_settings(&g.path),
-            "the line-ending settings changed since the golden of {} was built; run 'wtm golden refresh' to rebuild it", g.branch
+            "the line-ending settings changed since the base checkout of {} was built; run 'wtm base refresh' to rebuild it", g.branch
         );
         Ok(())
     }
@@ -565,7 +565,7 @@ impl Engine {
     fn clone_worktree(&self, r: &Repo, g: &Golden, dest: &Path, admin: &str, exclude: &[String]) -> Result<bool> {
         let backend = self.backend()?;
         let _read = self.golden_lock.read().unwrap();
-        ensure!(g.path.exists(), "the golden of {} was just replaced; try again", g.branch);
+        ensure!(g.path.exists(), "the base checkout of {} was just replaced; try again", g.branch);
         // A spare was checked when it was made, so only what can change since is checked again.
         self.check_golden_eol(g)?;
         let spare = self.take_spare(r, g.id, exclude, dest);
@@ -649,7 +649,7 @@ impl Engine {
                 bail!("branch '{b}' is already checked out in {}", w.path.display());
             }
         }
-        let g = self.pick_golden(&r, &base)?.with_context(|| format!("{} has no golden yet; run: wtm golden add {} {}", r.name, r.name, r.main_branch))?;
+        let g = self.pick_golden(&r, &base)?.with_context(|| format!("{} has no base checkout yet; run: wtm base add {} {}", r.name, r.name, r.main_branch))?;
         let dest = r.dir.join("wt").join(&name);
         ensure!(!dest.exists(), "{} already exists but isn't registered", dest.display());
         let id = self.reg.add_worktree(&r.id, &name, &dest, q.branch.as_deref(), q.branch.is_some() && !existing, &base, &q.creator, q.session.as_deref(), self.now())?;
@@ -666,7 +666,7 @@ impl Engine {
         self.reg.set_state(id, "active")?;
         self.reg.touch(id, self.now())?;
         self.log("create", &format!("{}/{name} from {} in {:.1} s", r.name, g.branch, t.ms() as f64 / 1000.0));
-        let how = if spare { "a ready-made clone of the golden" } else { "cloned from the golden" };
+        let how = if spare { "a ready-made clone of the base checkout" } else { "cloned from the base checkout" };
         self.record("create", &r.name, &name, &t, Ok(&format!("{how} of {}, {}", g.branch, if q.creator == "claude" { "by Claude Code" } else { "by hand" })));
         self.reg.worktree(id)?.context("worktree vanished")
     }
@@ -876,7 +876,7 @@ impl Engine {
 
     /// Bring an archived worktree back, under the same or a new name.
     pub fn restore(&self, trash: i64, name: Option<String>) -> Result<Worktree> {
-        let t = self.reg.trash()?.into_iter().find(|t| t.id == trash).with_context(|| format!("no trash item {trash}"))?;
+        let t = self.reg.trash()?.into_iter().find(|t| t.id == trash).with_context(|| format!("nothing in the archive has the id {trash}"))?;
         let r = self.find_repo(&t.repo).context("the repo is no longer enrolled")?;
         // Use the old branch again if it still stands where it was, or is free to make.
         let tip = t.branch.as_ref().and_then(|b| git::rev(&r.path, &format!("refs/heads/{b}")).ok());

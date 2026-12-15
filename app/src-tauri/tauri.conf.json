@@ -7,7 +7,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "label": "main", "title": "wtm", "width": 1080, "height": 720, "minWidth": 760, "minHeight": 480, "visible": false }
+      { "label": "main", "title": "Worktree Manager", "width": 1080, "height": 720, "minWidth": 760, "minHeight": 480, "visible": false }
     ],
     "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'" }
   },

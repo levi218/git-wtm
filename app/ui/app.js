@@ -2,6 +2,7 @@
 const invoke = window.__TAURI__.core.invoke;
 const call = (cmd, args = {}) => invoke('call', { request: { cmd, ...args } });
 const $ = id => document.getElementById(id);
+const APP = 'Worktree Manager';
 
 /** Build an element. Text always goes in as text, so names from git can't become markup. */
 function h(tag, props, ...kids) {
@@ -20,20 +21,83 @@ function age(t) {
   const s = Date.now() / 1000 - t;
   return s < 90 ? 'now' : s < 5400 ? Math.round(s / 60) + ' min' : s < 172800 ? Math.round(s / 3600) + ' h' : Math.round(s / 86400) + ' d';
 }
+const ago = t => t == null ? 'never' : age(t) === 'now' ? 'just now' : age(t) + ' ago';
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+
+/** Messages from the daemon say wtm, as the command does; the window uses the full name. Commands, files and paths stay. */
+const named = s => String(s).replace(/(?<![\w.\\/'-])wtm(?![\w.\\/-]| (?:drive|base|golden|setup|bench|config|update|install|uninstall|repo|gc|status|archive|trash|create|remove|remove-stray|fetch|pin|unpin|metrics|log|enroll)\b)/g, APP);
+
+// ---- icons ----
+
+const ICONS = {
+  plus: ['M12 5v14', 'M5 12h14'],
+  folder: ['M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z'],
+  terminal: ['M4 17l6-5-6-5', 'M12 19h8'],
+  pin: ['M12 16v6', 'M8 3h8', 'M9 3v6l-3 4v3h12v-3l-3-4V3'],
+  unpin: ['M12 16v6', 'M8 3h8', 'M9 3v6l-3 4v3h12v-3l-3-4V3', 'M3 3l18 18'],
+  delete: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13', 'M10 11v6', 'M14 11v6'],
+  refresh: ['M20 12a8 8 0 1 1-2.34-5.66', 'M20 4v5h-5'],
+  fetch: ['M12 3v12', 'M7 10l5 5 5-5', 'M4 20h16'],
+  restore: ['M4 12a8 8 0 1 0 2.34-5.66', 'M4 4v5h5'],
+  sweep: ['M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z', 'M18.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z'],
+  ok: ['M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z', 'M8 12.5l2.8 2.8L16 9.5'],
+  warn: ['M12 3.5L22 20H2z', 'M12 10v4.5', 'M12 17.5v.01'],
+  error: ['M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z', 'M9 9l6 6', 'M15 9l-6 6'],
+  info: ['M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z', 'M12 11v6', 'M12 7.5v.01'],
+  waiting: ['M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z'],
+  spinner: ['M12 3a9 9 0 1 1-9 9'],
+  shield: ['M12 3l8 3v6c0 4.5-3.4 7.9-8 9-4.6-1.1-8-4.5-8-9V6z'],
+  archive: ['M3 4h18v4H3z', 'M5 8v11h14V8', 'M10 12h4'],
+  activity: ['M3 12h4l3-8 4 16 3-8h4'],
+  cog: ['M19.03 10.43L21.72 10.73L21.72 13.27L19.03 13.57L18.08 15.86L19.77 17.97L17.97 19.77L15.86 18.08L13.57 19.03L13.27 21.72L10.73 21.72L10.43 19.03L8.14 18.08L6.03 19.77L4.23 17.97L5.92 15.86L4.97 13.57L2.28 13.27L2.28 10.73L4.97 10.43L5.92 8.14L4.23 6.03L6.03 4.23L8.14 5.92L10.43 4.97L10.73 2.28L13.27 2.28L13.57 4.97L15.86 5.92L17.97 4.23L19.77 6.03L18.08 8.14z', 'M12 15a3 3 0 1 0 0-6a3 3 0 0 0 0 6z'],
+  x: ['M6 6l12 12', 'M18 6L6 18'],
+};
+const SVG = 'http://www.w3.org/2000/svg';
+function icon(name, cls) {
+  const s = document.createElementNS(SVG, 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('class', 'ic' + (name === 'spinner' ? ' spin' : '') + (cls ? ' ' + cls : ''));
+  s.setAttribute('aria-hidden', 'true');
+  for (const d of ICONS[name]) { const p = document.createElementNS(SVG, 'path'); p.setAttribute('d', d); s.append(p); }
+  return s;
+}
+/** A button that shows only an icon. `label` names it for screen readers; `tip` is what hovering shows. */
+function ib(name, label, onclick, { tip, cls, disabled, busy } = {}) {
+  return h('button', { type: 'button', class: 'icon' + (cls ? ' ' + cls : ''), 'aria-label': label, 'data-tip': tip || label, onclick, disabled: disabled || busy },
+    icon(busy ? 'spinner' : name));
+}
+/** An (i) that explains something on hover or focus. */
+const explain = (text, cls) => h('span', { class: 'explain' + (cls ? ' ' + cls : ''), tabindex: '0', role: 'note', 'aria-label': text, 'data-tip': text }, icon('info'));
+/** What state something is in, as an icon with its name for screen readers. */
+const STATES = {
+  ok: ['ok', 'OK'], warning: ['warn', 'Note'], blocker: ['error', 'Problem'],
+  waiting: ['waiting', 'Waiting'], running: ['spinner', 'Running'], done: ['ok', 'Done'], failed: ['error', 'Failed'],
+};
+const state = s => { const [i, t] = STATES[s] || STATES.waiting; return h('span', { class: 'st ' + s, role: 'img', 'aria-label': t, 'data-tip': t }, icon(i)); };
+
+// ---- state ----
 
 let S = null;                       // last status from the daemon
 let U = null;                       // what the tray app knows about updates
+let C = null;                       // machine settings, once read
 let view = { page: 'repo', id: null };
 let wiz = null;
 const working = new Map();          // worktree id -> what is happening to it
 
 let toastTimer;
-function toast(msg) {
-  $('toast').textContent = msg;
+/** A note at the bottom right. kind: ok, error, warn, info or busy (stays until the next one). */
+function toast(msg, kind = 'ok') {
+  const t = $('toast');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $('toast').textContent = ''; }, 8000);
+  t.className = kind;
+  t.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  const ic = { ok: 'ok', error: 'error', warn: 'warn', info: 'info', busy: 'spinner' }[kind];
+  t.replaceChildren(h('div', { class: 'note' }, icon(ic, 'lead'), h('span', { class: 'text' }, named(msg)),
+    h('button', { type: 'button', class: 'icon close', 'aria-label': 'Dismiss', onclick: () => t.replaceChildren() }, icon('x'))));
+  if (kind !== 'busy') toastTimer = setTimeout(() => t.replaceChildren(), kind === 'error' ? 20000 : 7000);
 }
-const act = fn => async () => { try { await fn(); } catch (e) { toast(String(e)); } await refresh(); };
+const fail = e => toast(String(e), 'error');
+const act = fn => async () => { try { await fn(); } catch (e) { fail(e); } await refresh(); };
 
 /** Ask before something is deleted. Resolves to the input's value (or true), or null. */
 function ask(title, text, button, { input, bad } = {}) {
@@ -46,15 +110,18 @@ function ask(title, text, button, { input, bad } = {}) {
       h('h2', null, title), text && h('p', { class: 'quiet' }, text),
       field && h('label', { for: 'ask' }, input.label), field,
       h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => end(null) }, 'Cancel'),
-        h('button', { class: bad ? 'bad' : 'main' }, button))));
+        h('button', { class: bad ? 'bad solid' : 'main' }, button))));
     d.showModal();
     if (field) field.focus();
   });
 }
 
+async function config() { return C ??= await call('get_config'); }
+
 async function refresh() {
   try { S = await call('status'); } catch (e) { S = { error: String(e), repos: [], trash: [], alerts: [], exclusive: 0, offline: true }; }
   U = await invoke('update_state', { check: false }).catch(() => null);
+  if (!C && !S.offline) await config().catch(() => null);
   drawTop(); drawSide();
   // Never redraw a page someone is typing in.
   // Not the activity page: its filter would close under the pointer.
@@ -63,137 +130,195 @@ async function refresh() {
 
 function go(v) { view = v; drawSide(); drawMain(); $('main').focus(); }
 
+// ---- the bar at the top: how full the Dev Drive is ----
+
+/** A bar of parts. Each part is [class, bytes]; what is left of `total` shows as free. */
+function usageBar(total, parts, label) {
+  const bar = h('div', { class: 'bar', role: 'img', 'aria-label': label });
+  for (const [cls, n] of parts) {
+    if (!(n > 0)) continue;
+    const s = h('span', { class: 'seg ' + cls });
+    s.style.width = Math.min(100, 100 * n / total) + '%';
+    bar.append(s);
+  }
+  return bar;
+}
+const key = (cls, name, n, short) => h('span', { class: 'key' }, h('i', { class: 'dot ' + cls }), short ? [h('span', { class: 'long' }, name), h('span', { class: 'short' }, short)] : name, ' ', h('b', null, size(n)));
+
 function drawTop() {
   const setUp = !S.offline && S.root;
-  $('top').replaceChildren(h('div', null,
-    h('div', { class: 'gauge-row' },
-      h('div', { class: 'grow' },
-        h('div', { class: 'gauge-words' },
-          h('span', null, setUp ? `Worktrees use ${size(S.exclusive)}` : 'wtm'),
-          setUp && !S.error && h('span', { class: 'quiet' }, `${size(S.free)} of ${size(S.total)} free on the drive`))),
-      setUp && h('button', { onclick: cleanUp }, 'Clean up')),
-    S.error && setUp && h('p', { class: 'alert error' }, S.error),
-    S.offline && h('p', { class: 'alert error' }, S.error),
-    S.alerts.map(a => h('p', { class: 'alert' }, a)),
-    U?.latest && h('p', { class: 'update' }, `wtm ${U.latest.version} is available. `,
+  const used = (S.total || 0) - (S.free || 0), other = Math.max(0, used - S.exclusive);
+  $('top').replaceChildren(h('div', null, h('div', { class: 'top-row' },
+      h('div', { class: 'brand' }, h('img', { src: 'icon.png', alt: '' }), h('span', null, APP)),
+      setUp && !S.error ? h('div', { class: 'drive' },
+        h('div', { class: 'drive-words' }, h('span', null, 'Dev Drive'), h('span', { class: 'quiet' }, `${size(used)} of ${size(S.total)} used`)),
+        usageBar(S.total, [['wt', S.exclusive], ['other', other]], `${size(used)} of ${size(S.total)} used`),
+        h('div', { class: 'legend' }, key('wt', 'Worktrees', S.exclusive), key('other', 'Base checkouts and other data', other, 'Other'), key('free', 'Free', S.free)))
+        : h('div', { class: 'drive' }),
+      setUp && h('button', { onclick: cleanUp, 'data-tip': 'Delete the worktrees the cleanup rules would delete now. You see the list first.', class: 'tip-below tip-end' }, icon('sweep'), 'Clean up')),
+    S.error && setUp && h('p', { class: 'alert error' }, icon('error'), named(S.error)),
+    S.offline && h('p', { class: 'alert error' }, icon('error'), named(S.error)),
+    S.alerts.filter(a => !strayAlert(a)).map(a => h('p', { class: 'alert' }, icon('warn'), named(a))),
+    U?.latest && h('p', { class: 'update' }, icon('info'), `${APP} ${U.latest.version} is available. `,
       h('button', { class: 'main', disabled: U.installing, onclick: installUpdate }, U.installing ? 'Updating…' : 'Update and restart'))));
 }
 
 /** The tray app restarts itself when it's done, so this page goes away with it. */
 async function installUpdate() {
   U.installing = true; drawTop(); if (view.page === 'machine') drawMain();
-  toast('Downloading the update…');
-  try { await invoke('update_install'); } catch (e) { toast(String(e)); }
+  toast('Downloading the update…', 'busy');
+  try { await invoke('update_install'); } catch (e) { fail(e); }
   await refresh(); if (view.page === 'machine') drawMain();
 }
 
 const cleanUp = act(async () => {
   const p = await call('gc', { dry_run: true });
-  if (!p.planned.length) return toast(['Nothing to remove.', ...p.alerts].join('\n'));
-  const yes = await ask(`Remove ${p.planned.length} worktree${p.planned.length > 1 ? 's' : ''}?`,
-    p.planned.map(x => `${x.name}: ${x.why}`).join('; ') + '. Uncommitted work goes to the trash first.', 'Remove', { bad: true });
+  if (!p.planned.length) return toast(['Nothing to delete.', ...p.alerts].join('\n'), p.alerts.length ? 'warn' : 'info');
+  const yes = await ask(`Delete ${plural(p.planned.length, 'worktree')}?`,
+    p.planned.map(x => `${x.name}: ${x.why}`).join('; ') + '. Uncommitted work is archived first.', 'Delete', { bad: true });
   if (!yes) return;
   const r = await call('gc', { dry_run: false });
-  toast([`Removed ${r.removed.length}.`, ...r.errors, ...r.alerts].join('\n'));
+  toast([`Deleted ${r.removed.length}.`, ...r.errors, ...r.alerts].join('\n'), r.errors.length ? 'error' : r.alerts.length ? 'warn' : 'ok');
 });
 
 function drawSide() {
   if (view.page === 'repo' && !S.repos.some(r => r.repo.id === view.id)) view.id = S.repos[0]?.repo.id ?? null;
   const item = (v, on, ...k) => h('button', { onclick: () => go(v), 'aria-current': on ? 'true' : null }, ...k);
+  const n = S.trash.length;
   $('side').replaceChildren(
     ...S.repos.map(r => item({ page: 'repo', id: r.repo.id }, ['repo', 'settings'].includes(view.page) && view.id === r.repo.id,
-      h('span', { class: 'repo' }, h('span', null, r.repo.name), h('span', { class: 'quiet num' }, size(r.exclusive))))),
-    h('button', { class: 'add', onclick: startWizard }, 'Add repo'),
+      h('span', { class: 'repo' }, h('span', null, r.repo.name), r.strays?.length > 0 && strayMark(r), h('span', { class: 'quiet num' }, size(r.exclusive))))),
+    h('button', { class: 'add', onclick: startWizard, 'aria-label': 'Add repo', 'data-tip': 'Add repo' }, icon('plus')),
     h('div', { class: 'push' }),
-    item({ page: 'activity' }, view.page === 'activity', 'Activity'),
-    item({ page: 'trash' }, view.page === 'trash', `Trash (${S.trash.length})`),
-    item({ page: 'machine' }, view.page === 'machine', 'Machine settings'));
+    item({ page: 'activity' }, view.page === 'activity', icon('activity'), 'Activity'),
+    h('button', { onclick: () => go({ page: 'trash' }), 'aria-current': view.page === 'trash' ? 'true' : null, 'aria-label': `Archive (${n})` },
+      icon('archive'), 'Archive', n > 0 && h('span', { class: 'badge' }, String(n))),
+    item({ page: 'machine' }, view.page === 'machine', icon('cog'), 'Settings'));
 }
+
+/** Worktrees git has but this app didn't make take their full size; the repo list says so instead of the top bar. */
+function strayMark(r) {
+  const n = r.strays.length, known = r.strays.filter(x => x.exclusive != null), bytes = known.reduce((a, x) => a + x.exclusive, 0);
+  const text = `${plural(n, 'worktree')} not managed by ${APP}${known.length ? ` (${size(bytes)})` : ''}. ${n === 1 ? 'It is a full checkout and is' : 'They are full checkouts and are'} never deleted automatically.`;
+  return h('span', { class: 'stray-mark tip-below tip-start', role: 'img', 'aria-label': text, 'data-tip': text }, icon('warn'));
+}
+/** The daemon's alert about those worktrees, which the repo list shows instead. */
+const strayAlert = a => /worktrees? that wtm didn't make/.test(a);
 
 function drawMain() {
   const pages = { repo: repoPage, activity: activityPage, trash: trashPage, machine: machinePage, settings: settingsPage, wizard: wizardPage };
   const m = $('main'), y = m.scrollTop;
-  Promise.resolve(pages[view.page]()).then(c => { m.replaceChildren(...[c].flat(9).filter(x => x != null && x !== false)); m.scrollTop = y; }, e => m.replaceChildren(h('p', { class: 'msg error' }, String(e))));
+  Promise.resolve(pages[view.page]()).then(c => { m.replaceChildren(...[c].flat(9).filter(x => x != null && x !== false)); m.scrollTop = y; }, e => m.replaceChildren(h('p', { class: 'msg error' }, named(e))));
 }
 
 // ---- repo ----
 
+/** What the space limit is, in words. Used on the repo page, in its settings and in the wizard. */
+function limitText(c) {
+  const recent = c ? Math.round(c.evict_grace_minutes) : 10;
+  return 'Disk space this repo’s worktrees may take for their own files: files they changed and build output they rebuilt. '
+    + 'Files they still share with the base checkout don’t count, nor do the base checkouts and the archive. '
+    + `Above the limit, ${APP} deletes the least recently used worktrees until the rest fit, but never pinned ones, ones a program is running in, or ones used in the last ${plural(recent, 'minute')}. `
+    + 'Uncommitted work is archived first, and branches with new commits stay in the repo.';
+}
+
 function repoPage() {
   const r = S.repos.find(x => x.repo.id === view.id);
   if (!r) return [h('h1', null, 'No repos yet'), h('p', { class: 'msg quiet' }, 'Add a repo to give each agent its own ready-built worktree without copying the whole tree.'),
-    h('button', { class: 'main', onclick: startWizard }, 'Add repo')];
+    h('button', { class: 'main', onclick: startWizard }, icon('plus'), 'Add repo')];
   const { repo } = r;
   return [
     h('div', { class: 'head' },
       h('div', null, h('h1', null, repo.name), h('p', { class: 'quiet path' }, repo.path)),
-      h('button', { class: 'main', onclick: newWorktree(repo) }, 'New worktree'),
-      h('button', { disabled: working.has('f' + repo.id), onclick: fetchRepo(repo), title: r.fetched ? `Last fetched ${age(r.fetched)} ago`.replace('now ago', 'just now') : 'Never fetched' }, working.get('f' + repo.id) || 'Fetch'),
-      h('button', { onclick: () => go({ page: 'settings', id: repo.id }) }, 'Settings')),
+      ib('plus', 'New worktree', newWorktree(repo), { cls: 'tip-below' }),
+      ib('cog', 'Repo settings', () => go({ page: 'settings', id: repo.id }), { cls: 'tip-below tip-end' })),
     r.quota != null && h('div', { class: 'gauge' },
-      h('div', { class: 'gauge-words' }, h('span', null, `${size(r.exclusive)} of the ${size(r.quota)} quota used`),
-        r.fits != null && r.fits < 100 && h('span', { class: 'quiet' }, `about ${r.fits} more fit`)),
-      h('progress', { max: r.quota, value: r.exclusive, class: r.exclusive > .9 * r.quota && 'full', 'aria-label': 'Quota used' })),
+      h('div', { class: 'gauge-words' }, h('span', null, 'Worktree space limit ', explain(limitText(C), 'tip-below tip-start')),
+        h('span', null, r.fits != null && r.fits < 100 && h('span', { class: 'quiet' }, `room for about ${plural(r.fits, 'more worktree')} · `), `${size(r.exclusive)} of ${size(r.quota)} used`)),
+      h('progress', { max: r.quota, value: r.exclusive, class: r.exclusive > .9 * r.quota && 'full', 'aria-label': 'Worktree space limit used' })),
     r.worktrees.length ? h('table', null,
-      h('thead', null, h('tr', null, h('th', null, 'Worktree'), h('th', { class: 'opt' }, 'Made by'), h('th', { class: 'num' }, 'Own size'), h('th', { class: 'num opt' }, 'Shared'), h('th', { class: 'num' }, 'Active'), h('th', null, ''))),
+      h('thead', null, h('tr', null, h('th', null, 'Worktree'), h('th', { class: 'opt' }, 'Created by'),
+        h('th', { class: 'num' }, 'Own size ', explain('What deleting it would free: the files it doesn’t share with the base checkout.', 'tip-below')),
+        h('th', { class: 'num opt' }, 'Shared ', explain('Files it shares with the base checkout. They take no extra space.', 'tip-below')),
+        h('th', { class: 'num' }, 'Last used'), h('th', null, h('span', { class: 'sr' }, 'Actions')))),
       h('tbody', null, r.worktrees.map(w => row(w))))
       : h('p', { class: 'empty' }, 'No worktrees. Claude Code makes one with claude --worktree, or use New worktree.'),
     r.strays?.length > 0 && strays(r),
-    h('section', null, h('h2', null, 'Goldens'),
-      h('p', { class: 'quiet' }, r.fetched ? `Last fetched ${age(r.fetched)} ago.`.replace('now ago', 'just now') : 'Not fetched yet, so how far behind the goldens are is only known from your own pulls.'),
-      h('table', null, h('tbody', null, r.goldens.map(g => h('tr', null,
-        h('td', { class: 'name' }, g.branch), h('td', { class: 'path' }, g.commit.slice(0, 10)),
-        h('td', { class: 'quiet' }, g.state === 'building' ? 'building…' : `built ${age(g.created)} ago`.replace('now ago', 'just now')),
-        h('td', { class: g.behind ? 'warning' : 'quiet' }, g.behind == null ? '' : g.behind ? `${g.behind} commit${g.behind > 1 ? 's' : ''} behind` : 'up to date'),
-        h('td', { class: 'acts' }, h('button', { class: 'plain', disabled: g.state !== 'ready' || working.has('g' + g.id), onclick: refreshGolden(repo, g),
-          title: g.behind ? `${g.branch} has ${g.behind} commit${g.behind > 1 ? 's' : ''} this golden doesn’t` : null }, working.get('g' + g.id) || (g.behind ? `Refresh (${g.behind} behind)` : 'Refresh'))))))),
-      !r.goldens.length && h('p', { class: 'quiet' }, 'This repo has no golden yet, so worktrees can’t be made. '),
-      h('div', { class: 'buttons' }, h('button', { onclick: addGolden(repo) }, 'Add a golden'))),
+    bases(r),
   ];
 }
 
+/** Busy rows show a spinner and what is going on. */
+const doing = text => h('span', { class: 'doing quiet' }, icon('spinner'), text);
+
 function row(w) {
   const busy = working.get(w.id) || (w.state !== 'active' ? w.state + '…' : null);
-  return h('tr', null,
-    h('td', { class: 'name' }, w.name, w.pinned && h('span', { class: 'quiet' }, ' (pinned)'), w.branch && h('div', { class: 'quiet small' }, w.branch)),
+  return h('tr', { 'data-name': w.name },
+    h('td', { class: 'name' }, w.name,
+      w.pinned && h('span', { class: 'pinned', role: 'img', 'aria-label': 'pinned', 'data-tip': 'Pinned: never deleted automatically' }, icon('pin')),
+      w.branch && h('div', { class: 'quiet small' }, w.branch)),
     h('td', { class: 'opt' }, w.creator === 'claude' ? 'Claude' : 'You'),
-    h('td', { class: 'num', title: 'What deleting it would free' }, size(w.exclusive)),
+    h('td', { class: 'num' }, size(w.exclusive)),
     h('td', { class: 'num quiet opt' }, size(w.shared)),
     h('td', { class: 'num' }, age(w.last_activity)),
-    h('td', { class: 'acts' }, busy ? h('span', { class: 'quiet' }, busy) : [
-      h('button', { class: 'plain', onclick: act(() => invoke('open_worktree', { id: w.id, terminal: false })) }, 'Open'),
-      h('button', { class: 'plain opt', onclick: act(() => invoke('open_worktree', { id: w.id, terminal: true })) }, 'Terminal'),
-      h('button', { class: 'plain', onclick: act(() => call('pin', { id: w.id, on: !w.pinned })) }, w.pinned ? 'Unpin' : 'Pin'),
-      h('button', { class: 'plain bad', onclick: removeWorktree(w), 'aria-label': `Delete ${w.name}` }, 'Delete')]));
+    h('td', { class: 'acts' }, busy ? doing(busy) : [
+      ib('folder', `Open ${w.name}`, act(() => invoke('open_worktree', { id: w.id, terminal: false })), { tip: 'Open in Explorer' }),
+      ib('terminal', `Terminal in ${w.name}`, act(() => invoke('open_worktree', { id: w.id, terminal: true })), { tip: 'Open a terminal here', cls: 'opt' }),
+      w.pinned ? ib('unpin', `Unpin ${w.name}`, act(() => call('pin', { id: w.id, on: false })), { tip: 'Unpin, so it can be deleted automatically again' })
+        : ib('pin', `Pin ${w.name}`, act(() => call('pin', { id: w.id, on: true })), { tip: 'Pin: never delete it automatically' }),
+      ib('delete', `Delete ${w.name}`, removeWorktree(w), { tip: 'Delete (uncommitted work is archived)', cls: 'bad tip-end' })]));
 }
 
 /** Worktrees git has for the repo that wtm didn't make. */
 function strays(r) {
   const n = r.strays.length;
-  return h('section', null, h('h2', null, 'Not made by wtm'),
-    h('p', { class: 'msg warning' }, `git has ${n === 1 ? 'a worktree' : n + ' worktrees'} for this repo that wtm didn’t make, for example by Claude Code without wtm’s hooks. `
-      + `${n === 1 ? 'It is a full checkout, not a clone' : 'They are full checkouts, not clones'}, so ${n === 1 ? 'it takes' : 'each takes'} its whole size, and wtm never removes ${n === 1 ? 'it' : 'them'} by itself.`),
+  return h('section', null, h('h2', null, `Not managed by ${APP}`),
+    h('p', { class: 'msg warning' }, icon('warn'), `git has ${n === 1 ? 'a worktree' : n + ' worktrees'} for this repo that ${APP} doesn’t manage, for example one Claude Code made without the hooks. `
+      + `${n === 1 ? 'It is a full checkout, not a clone' : 'They are full checkouts, not clones'}, so ${n === 1 ? 'it takes' : 'each takes'} its whole size, and ${n === 1 ? 'it is' : 'they are'} never deleted automatically.`),
     h('table', null,
-      h('thead', null, h('tr', null, h('th', null, 'Folder'), h('th', { class: 'num' }, 'Size'), h('th', null, ''), h('th', null, ''))),
+      h('thead', null, h('tr', null, h('th', null, 'Folder'), h('th', { class: 'num' }, 'Size'), h('th', null, ''), h('th', null, h('span', { class: 'sr' }, 'Actions')))),
       h('tbody', null, r.strays.map(x => {
         const busy = working.get('s' + x.path);
         return h('tr', null,
           h('td', { class: 'name' }, x.path.split('\\').pop(), h('div', { class: 'quiet small path' }, x.path), h('div', { class: 'quiet small' }, x.branch || 'detached HEAD')),
-          h('td', { class: 'num', title: 'What deleting it would free' }, x.exclusive == null ? 'measuring…' : size(x.exclusive)),
+          h('td', { class: 'num' }, x.exclusive == null ? 'measuring…' : size(x.exclusive)),
           h('td', { class: 'quiet' }, x.dirty ? 'has changes' : ''),
-          h('td', { class: 'acts' }, busy ? h('span', { class: 'quiet' }, busy)
-            : h('button', { class: 'plain bad', onclick: removeStray(x), 'aria-label': `Delete ${x.path}` }, 'Delete')));
+          h('td', { class: 'acts' }, busy ? doing(busy) : ib('delete', `Delete ${x.path}`, removeStray(x), { tip: 'Delete (uncommitted work is archived)', cls: 'bad tip-end' })));
       }))));
 }
+
+/** The ready-built checkouts worktrees are cloned from. Fetching only changes what they compare against, so it lives here. */
+function bases(r) {
+  const { repo } = r, fetching = working.get('f' + repo.id);
+  return h('section', null,
+    h('div', { class: 'section-head' },
+      h('h2', null, 'Base checkouts ', explain('A base checkout is a ready-built checkout of a branch, build output included. New worktrees are cloned from it, '
+        + 'so they share its files and don’t have to build first. Each one takes up to the space of one full tree.')),
+      h('span', { class: 'quiet small' }, fetching ? 'Fetching…' : `Fetched ${ago(r.fetched)}`),
+      ib('fetch', 'Fetch', fetchRepo(repo), { busy: !!fetching, tip: 'Fetch from the remote, to see how far behind each base checkout is' }),
+      ib('plus', 'Add a base checkout', addGolden(repo), { cls: 'tip-end' })),
+    !r.fetched && h('p', { class: 'quiet small' }, 'Not fetched yet, so how far behind they are is only known from your own pulls.'),
+    r.goldens.length ? h('table', null, h('tbody', null, r.goldens.map(g => {
+      const busy = working.get('g' + g.id);
+      return h('tr', null,
+        h('td', { class: 'name' }, g.branch), h('td', { class: 'path quiet' }, g.commit.slice(0, 10)),
+        h('td', { class: 'quiet' }, g.state === 'building' ? doing('building…') : `built ${ago(g.created)}`),
+        h('td', { class: g.behind ? 'warning' : 'quiet' }, g.behind == null ? '' : g.behind ? `${plural(g.behind, 'commit')} behind` : 'up to date'),
+        h('td', { class: 'acts' }, ib('refresh', `Refresh ${g.branch}`, refreshGolden(repo, g), { busy: !!busy, disabled: g.state !== 'ready',
+          tip: 'Rebuild it at the newest commit of ' + g.branch, cls: 'tip-end' })));
+    }))) : h('p', { class: 'quiet' }, 'This repo has no base checkout yet, so worktrees can’t be made.'));
+}
+
 const removeStray = x => act(async () => {
-  if (!await ask(`Delete ${x.path.split('\\').pop()}?`, `${x.path} goes. Programs running in it are stopped. Uncommitted changes are kept in the trash`
+  if (!await ask(`Delete ${x.path.split('\\').pop()}?`, `${x.path} goes. Programs running in it are stopped. Uncommitted changes are archived`
     + (x.branch ? `, and the branch ${x.branch} stays in the repo.` : '.'), 'Delete', { bad: true })) return;
   const r = await during('s' + x.path, 'deleting…', () => call('remove_stray', { path: x.path, pid: null }));
-  toast(r.archived ? `${r.name} deleted. Its changes are in the trash.` : `${r.name} deleted.`);
+  toast(r.archived ? `${r.name} deleted. Its changes are in the archive.` : `${r.name} deleted.`);
 });
 const fetchRepo = repo => act(async () => {
   const s = await during('f' + repo.id, 'Fetching…', () => call('fetch', { repo: repo.id }));
   const gs = s.repos.find(x => x.repo.id === repo.id)?.goldens.filter(g => g.behind) || [];
-  toast(gs.length ? 'Fetched. Behind: ' + gs.map(g => `${g.branch} by ${g.behind}`).join(', ') + '.' : 'Fetched. The goldens are up to date.');
+  toast(gs.length ? 'Fetched. Behind: ' + gs.map(g => `${g.branch} by ${g.behind}`).join(', ') + '.' : 'Fetched. The base checkouts are up to date.', gs.length ? 'info' : 'ok');
 });
 
 /** Show what is happening to one row while the daemon works. */
@@ -203,14 +328,14 @@ async function during(id, text, fn) {
 }
 
 const removeWorktree = w => act(async () => {
-  if (!await ask(`Delete ${w.name}?`, 'Programs running in it are stopped. Uncommitted changes are kept in the trash, and branches with new commits stay in the repo.', 'Delete', { bad: true })) return;
+  if (!await ask(`Delete ${w.name}?`, 'Programs running in it are stopped. Uncommitted changes are archived, and branches with new commits stay in the repo.', 'Delete', { bad: true })) return;
   const r = await during(w.id, 'deleting…', () => call('remove', { id: w.id, pid: null, why: 'deleted in the app' }));
-  toast(r.archived ? `${w.name} deleted. Its changes are in the trash.` : `${w.name} deleted.`);
+  toast(r.archived ? `${w.name} deleted. Its changes are in the archive.` : `${w.name} deleted.`);
 });
 const newWorktree = repo => act(async () => {
   const name = await ask('New worktree', null, 'Create', { input: { label: 'Name (a branch with the same name is created)' } });
   if (!name) return;
-  toast(`Creating ${name}…`);
+  toast(`Creating ${name}…`, 'busy');
   const t = Date.now();
   const w = await call('create', { repo: repo.id, name, base: null, branch: name, creator: 'manual', session: null, reuse: false });
   toast(`${w.name} is ready after ${((Date.now() - t) / 1000).toFixed(1)} s.`);
@@ -218,14 +343,15 @@ const newWorktree = repo => act(async () => {
 });
 const refreshGolden = (repo, g) => act(async () => {
   const x = await during('g' + g.id, 'refreshing…', () => call('golden_refresh', { repo: repo.id, branch: g.branch }));
-  toast(x.note ? `The golden of ${g.branch} is up to date, but its build failed: ${x.note.split('\n')[0]}` : `The golden of ${g.branch} is up to date.`);
+  toast(x.note ? `The base checkout of ${g.branch} is up to date, but its build failed: ${x.note.split('\n')[0]}` : `The base checkout of ${g.branch} is up to date.`, x.note ? 'warn' : 'ok');
 });
 const addGolden = repo => act(async () => {
-  const b = await ask('Add a golden', 'A golden is the checkout that worktrees of a branch are cloned from, build output included. It costs up to one full tree.', 'Add', { input: { label: 'Branch', value: repo.main_branch } });
+  const b = await ask('Add a base checkout', 'A base checkout is the ready-built checkout that new worktrees of a branch are cloned from, build output included. It takes up to the space of one full tree.',
+    'Add', { input: { label: 'Branch', value: repo.main_branch } });
   if (!b) return;
-  toast(`Making the golden of ${b}…`);
+  toast(`Making the base checkout of ${b}…`, 'busy');
   const x = await call('golden_refresh', { repo: repo.id, branch: b });
-  toast(x.note ? `The golden of ${b} is ready, but its build failed: ${x.note.split('\n')[0]}` : `The golden of ${b} is ready.`);
+  toast(x.note ? `The base checkout of ${b} is ready, but its build failed: ${x.note.split('\n')[0]}` : `The base checkout of ${b} is ready.`, x.note ? 'warn' : 'ok');
 });
 
 // ---- settings ----
@@ -233,91 +359,148 @@ const addGolden = repo => act(async () => {
 const lines = t => t.split('\n').map(s => s.trim()).filter(Boolean);
 function field(label, el, hint) {
   el.id = 'f-' + label.replace(/\W+/g, '-');
-  return [h('label', { class: 'k', for: el.id }, label), h('div', null, el, hint && (hint.nodeType ? hint : h('p', { class: 'hint' }, hint)))];
+  return [h('label', { class: 'k', for: el.id }, label), h('div', null, el, hint && (hint.nodeType || Array.isArray(hint) ? h('div', { class: 'hint' }, hint) : h('p', { class: 'hint' }, hint)))];
 }
+const group = (title, intro) => h('div', { class: 'wide group' }, h('h3', null, title), intro && h('p', { class: 'hint' }, intro));
 const number = (v, extra) => h('input', { type: 'number', min: '0', step: 'any', value: v ?? '', ...extra });
 const numberOf = el => el.value === '' ? null : Number(el.value);
 
-function settingsPage() {
+async function settingsPage() {
   const r = S.repos.find(x => x.repo.id === view.id);
   if (!r) return h('p', null, 'This repo is gone.');
+  const c = await config();
   const s = r.repo.settings;
   const f = {
     adapter: h('select', null, [['dotnet', '.NET'], ['relocatable', 'None: build output works in any folder']].map(([v, t]) => h('option', { value: v, selected: s.adapter === v }, t))),
     build: h('textarea', { rows: 3, value: s.build.join('\n') }),
     post: h('textarea', { rows: 2, value: s.post_create.join('\n') }),
     exclude: h('textarea', { rows: 3, value: s.exclude.join('\n') }),
-    quota: number(s.quota_gb, { required: true, min: '0.001' }), idle: number(s.idle_hours), prio: h('input', { type: 'number', step: '1', value: s.priority }),
+    quota: number(s.quota_gb, { required: true, min: '0.001' }), idle: number(s.idle_hours, { placeholder: String(c.idle_hours) }), prio: h('input', { type: 'number', step: '1', value: s.priority }),
   };
-  return [h('div', { class: 'head' }, h('div', null, h('h1', null, `${r.repo.name} settings`), h('p', { class: 'quiet' }, 'A .wtm.toml file in the repo overrides these.'))),
+  return [h('div', { class: 'head' }, h('div', null, h('h1', null, 'Repo settings'), h('p', { class: 'quiet' }, `${r.repo.name}. A .wtm.toml file in the repo overrides these.`))),
     h('form', { onsubmit: e => { e.preventDefault(); save(); } }, h('div', { class: 'form' },
+      group('Space and cleanup'),
+      field('Worktree space limit (GB)', f.quota, limitText(c)),
+      field('Idle limit (hours)', f.idle, `Unpinned worktrees nobody used for this long are deleted; uncommitted work is archived first. Empty uses the machine setting (${c.idle_hours} h).`),
+      field('Priority', f.prio, 'When the whole drive runs low on space, worktrees of repos with a lower number are deleted first. Repos start at 0.'),
+      group('Building'),
       field('Build adapter', f.adapter, 'Keeps a cloned build valid in its new folder.'),
-      field('Build commands', f.build, 'Optional, one per line. Run in each new golden; if one fails, the golden is used anyway. Without them, goldens take the build output your main checkout has.'),
-      field('After creating a worktree', f.post, 'One command per line.'),
-      field('Leave out of worktrees', f.exclude, 'One file or folder name per line.'),
-      field('Quota (GB)', f.quota, 'Space this repo’s worktrees may use for their own files. Above it, the least recently used ones are removed. Goldens aren’t counted.'),
-      field('Idle limit (hours)', f.idle, 'Empty uses the machine setting.'),
-      field('Priority', f.prio, 'When space is needed, repos with a lower number lose worktrees first.')),
+      field('Build commands', f.build, 'Optional, one per line. Run in each new base checkout; if one fails, the base checkout is used anyway. Without them, base checkouts take the build output your main checkout has.'),
+      field('After creating a worktree', f.post, 'Commands run in each new worktree, one per line.'),
+      field('Leave out of worktrees', f.exclude, 'One file or folder name per line. Not cloned into new worktrees.')),
     h('div', { class: 'buttons' }, h('button', { class: 'main' }, 'Save'), h('button', { type: 'button', onclick: () => go({ page: 'repo', id: r.repo.id }) }, 'Cancel'))),
-    h('section', null, h('h2', null, 'Stop managing this repo'),
-      h('p', { class: 'quiet' }, `Deletes its worktrees and goldens. Uncommitted work goes to the trash, and ${r.repo.path} stays.`),
-      h('div', { class: 'buttons' }, h('button', { class: 'bad', onclick: removeRepo(r) }, 'Remove repo')))];
+    h('section', null, h('h2', null, `Stop managing this repo`),
+      h('p', { class: 'quiet' }, `Deletes its worktrees and base checkouts. Uncommitted work is archived, and ${r.repo.path} stays.`),
+      h('div', { class: 'buttons' }, h('button', { class: 'bad', onclick: removeRepo(r) }, icon('delete'), 'Remove repo')))];
   async function save() {
     try {
       await call('repo_settings', { repo: r.repo.id, settings: { ...s, adapter: f.adapter.value, build: lines(f.build.value), post_create: lines(f.post.value), exclude: lines(f.exclude.value), quota_gb: numberOf(f.quota), idle_hours: numberOf(f.idle), priority: numberOf(f.prio) || 0 } });
       toast('Saved.'); await refresh(); go({ page: 'repo', id: r.repo.id });
-    } catch (e) { toast(String(e)); }
+    } catch (e) { fail(e); }
   }
 }
 const removeRepo = r => act(async () => {
-  if (!await ask(`Remove ${r.repo.name} from wtm?`, `${r.worktrees.length} worktrees and ${r.goldens.length} goldens are deleted. Uncommitted work goes to the trash.`, 'Remove', { bad: true })) return;
-  toast('Removing…');
+  if (!await ask(`Remove ${r.repo.name} from ${APP}?`, `${plural(r.worktrees.length, 'worktree')} and ${plural(r.goldens.length, 'base checkout')} are deleted. Uncommitted work is archived.`, 'Remove', { bad: true })) return;
+  toast('Removing…', 'busy');
   const v = await call('repo_remove', { repo: r.repo.id, pid: null });
-  toast(`${r.repo.name} removed. ${v.filter(x => x.archived).length} worktrees had changes; they are in the trash.`);
+  const n = v.filter(x => x.archived).length;
+  toast(`${r.repo.name} removed.` + (n ? ` ${plural(n, 'worktree')} had changes; they are in the archive.` : ''));
   view = { page: 'repo', id: null };
 });
 
 async function machinePage() {
-  const c = await call('get_config');
+  const c = await call('get_config'); C = c;
   const on = await invoke('hooks', { install: null }).catch(() => false);
   const start = await invoke('autostart', { on: null }).catch(() => null);
   const d = await call('drive_status').catch(() => null);
   const u = await invoke('update_state', { check: false }).catch(() => null);
-  const keys = [['free_floor_gb', 'Keep free (GB)', 'Worktrees are removed when the drive has less than this.'],
-    ['idle_hours', 'Idle limit (hours)', 'Unpinned worktrees without activity for this long are removed.'], ['session_grace_minutes', 'After a Claude session ends (minutes)', 'How long its worktree is kept.'],
-    ['trash_days', 'Keep trash (days)', 'After this, archived changes are deleted for good.'], ['max_builds', 'Builds at once', 'Shared by all repos.'],
-    ...(d ? [['host_floor_gb', 'Shrink the disk file below (GB free)', `When the drive holding ${d.file} has less free, the file is shrunk as soon as nothing uses the Dev Drive.`]] : []),
-    ['refresh_after_commits', 'Refresh goldens after (commits)', 'Done while you’re away. 0 turns it off.'],
-    ['spare_worktrees', 'Ready-made worktrees', 'Clones of each golden kept ready, so a new worktree takes seconds. 0 turns it off.'],
-    ['clone_threads', 'Clone threads', '0 picks one per processor. With a slow virus scanner more can help; run wtm bench to find out.']];
-  const f = Object.fromEntries(keys.map(([k]) => [k, number(c[k])]));
-  return [h('div', { class: 'head' }, h('div', null, h('h1', null, 'Machine settings'), c.root && h('p', { class: 'quiet path' }, c.root))),
+  const keys = [
+    ['Disk space', null],
+    ['free_floor_gb', 'Keep free (GB)', `When the Dev Drive has less free space than this, ${APP} deletes worktrees of all repos until there is enough again: lowest repo priority first, then the least recently used. Pinned worktrees, ones a program is running in and recently used ones are spared.`],
+    ['evict_grace_minutes', 'Recently used (minutes)', 'A worktree used this recently is never deleted to make space.'],
+    ['Cleanup', null],
+    ['idle_hours', 'Idle limit (hours)', 'Unpinned worktrees nobody used for this long are deleted. A repo can set its own.'],
+    ['session_grace_minutes', 'After a Claude session ends (minutes)', 'A worktree Claude Code made is deleted this long after its session ends, unless someone worked in it after that.'],
+    ['trash_days', 'Keep the archive (days)', 'Uncommitted work from deleted worktrees is kept this long, then deleted for good.'],
+    ['While you’re away', `Some work slows the machine down or takes the Dev Drive offline for a moment, so ${APP} waits until you’re away from the computer.`],
+    ['away_minutes', 'Away after (minutes)', 'You count as away once this computer has had no keyboard or mouse input for this long. It is checked about once a minute.'],
+    ['refresh_after_commits', 'Refresh base checkouts after (commits)', 'While you’re away, a base checkout is rebuilt once its branch is this many commits ahead of it. 0: only when you press Refresh.'],
+    ...(d ? [['host_floor_gb', 'Shrink the disk file below (GB free)', `While you’re away, the disk file is shrunk at most every 6 hours, when that gives back over 5 GB. When the drive holding ${d.file} has less free than this, it is shrunk without waiting, as soon as nothing uses the Dev Drive.`]] : []),
+    ['Speed', null],
+    ['max_builds', 'Builds at once', 'Base checkout builds that may run at the same time, for all repos together.'],
+    ['spare_worktrees', 'Ready-made worktrees', 'Clones of each base checkout kept ready, so a new worktree takes seconds. Each costs a little space. 0 turns it off.'],
+    ['clone_threads', 'Clone threads', '0 picks one per processor. With a slow virus scanner more can help; wtm bench measures it.']];
+  const fields = keys.filter(k => k[2]);
+  const f = Object.fromEntries(fields.map(([k]) => [k, number(c[k])]));
+  return [h('div', { class: 'head' }, h('div', null, h('h1', null, 'Settings'), c.root && h('p', { class: 'quiet path' }, c.root))),
     h('form', { onsubmit: async e => {
       e.preventDefault();
-      try { await call('set_config', { config: { ...c, ...Object.fromEntries(keys.map(([k]) => [k, numberOf(f[k]) ?? c[k]])) } }); toast('Saved.'); } catch (x) { toast(String(x)); }
+      try { await call('set_config', { config: { ...c, ...Object.fromEntries(fields.map(([k]) => [k, numberOf(f[k]) ?? c[k]])) } }); C = null; toast('Saved.'); } catch (x) { fail(x); }
       refresh();
-    } }, h('div', { class: 'form' }, keys.map(([k, l, t]) => field(l, f[k], t))), h('div', { class: 'buttons' }, h('button', { class: 'main' }, 'Save'))),
-    d && h('section', null, h('h2', null, 'Disk file'),
-      h('p', { class: 'quiet' }, `${d.file} takes ${size(d.file_bytes)} for ${size(d.used_bytes)} of data. Its drive has ${size(d.host_free)} free. `
-        + (d.can_compact ? 'wtm shrinks it by itself while you’re away, without asking for admin rights.' : 'To let wtm shrink it, run: wtm drive enable-compact')),
-      d.can_compact && h('div', { class: 'buttons' }, h('button', { disabled: working.has('disk'), onclick: compact }, working.get('disk') || 'Shrink now'))),
+    } }, h('div', { class: 'form' }, keys.map(([k, l, t]) => t ? field(l, f[k], t) : group(k, l))), h('div', { class: 'buttons' }, h('button', { class: 'main' }, 'Save'))),
+    driveSection(c, d),
     start != null && h('section', null, h('h2', null, 'Start with Windows'),
-      h('p', { class: 'quiet' }, start ? 'On. wtm starts in the tray when you sign in and keeps housekeeping going.' : 'Off. Housekeeping runs only after wtm or Claude Code was used.'),
-      h('div', { class: 'buttons' }, h('button', { onclick: async () => { try { await invoke('autostart', { on: !start }); } catch (e) { toast(String(e)); } drawMain(); } }, start ? 'Don’t start with Windows' : 'Start with Windows'))),
+      h('p', { class: 'quiet' }, start ? `On. ${APP} starts in the tray when you sign in and keeps the cleanup going.` : 'Off. Cleanup runs only after the app or Claude Code was used.'),
+      h('div', { class: 'buttons' }, h('button', { onclick: async () => { try { await invoke('autostart', { on: !start }); } catch (e) { fail(e); } drawMain(); } }, start ? 'Don’t start with Windows' : 'Start with Windows'))),
     u && h('section', null, h('h2', null, 'Updates'),
-      h('p', { class: 'quiet' }, `This is wtm ${u.current}. `
+      h('p', { class: 'quiet' }, `This is ${APP} ${u.current}. `
         + (!u.portable ? 'It runs from a build folder, so it doesn’t update itself.'
-          : u.latest ? `wtm ${u.latest.version} is available.` : u.error ? `Couldn’t look for updates: ${u.error}` : 'It is the newest one wtm knows of.')),
+          : u.latest ? `${APP} ${u.latest.version} is available.` : u.error ? `Couldn’t look for updates: ${u.error}` : 'It is the newest release.')),
       u.latest?.notes && h('p', { class: 'quiet small notes' }, u.latest.notes.slice(0, 600)),
       u.portable && h('p', { class: 'quiet' }, c.auto_update ? 'New releases install by themselves while this window is closed.' : 'New releases are only announced.'),
       u.portable && h('div', { class: 'buttons' },
         u.latest ? h('button', { class: 'main', disabled: u.installing, onclick: installUpdate }, u.installing ? 'Updating…' : 'Update and restart')
-          : h('button', { disabled: working.has('check'), onclick: async () => { working.set('check', 1); drawMain(); await invoke('update_state', { check: true }).catch(e => toast(String(e))); working.delete('check'); refresh(); drawMain(); } }, working.has('check') ? 'Looking…' : 'Look now'),
-        h('button', { onclick: async () => { try { await call('set_config', { config: { ...c, auto_update: !c.auto_update } }); } catch (e) { toast(String(e)); } drawMain(); } },
+          : h('button', { disabled: working.has('check'), onclick: async () => { working.set('check', 1); drawMain(); await invoke('update_state', { check: true }).catch(fail); working.delete('check'); refresh(); drawMain(); } }, working.has('check') ? 'Looking…' : 'Look now'),
+        h('button', { onclick: async () => { try { await call('set_config', { config: { ...c, auto_update: !c.auto_update } }); C = null; } catch (e) { fail(e); } drawMain(); } },
           c.auto_update ? 'Only announce new releases' : 'Install new releases by themselves'))),
     h('section', null, h('h2', null, 'Claude Code'),
-      h('p', { class: 'quiet' }, on ? 'Installed. Claude Code makes and removes its worktrees through wtm.' : 'Not installed. Claude Code makes plain git worktrees.'),
-      h('div', { class: 'buttons' }, h('button', { onclick: async () => { try { await invoke('hooks', { install: !on }); } catch (e) { toast(String(e)); } drawMain(); } }, on ? 'Uninstall hooks' : 'Install hooks')))];
+      h('p', { class: 'quiet' }, on ? `Hooks installed. Claude Code makes and removes its worktrees through ${APP}.` : 'Hooks not installed. Claude Code makes plain git worktrees.'),
+      h('div', { class: 'buttons' }, h('button', { onclick: async () => { try { await invoke('hooks', { install: !on }); } catch (e) { fail(e); } drawMain(); } }, on ? 'Uninstall hooks' : 'Install hooks')))];
+}
+
+/** How full the Dev Drive is, its disk file, and making it bigger or the file smaller. */
+function driveSection(c, d) {
+  if (!c.root || !S.total) return null;
+  const used = S.total - S.free;
+  const head = [h('h2', null, `Dev Drive ${c.root.slice(0, 2)}`),
+    h('div', { class: 'gauge' },
+      h('div', { class: 'gauge-words' }, h('span', null, `${size(used)} of ${size(S.total)} used`), h('span', { class: 'quiet' }, `${size(S.free)} free`)),
+      usageBar(S.total, [['wt', S.exclusive], ['other', Math.max(0, used - S.exclusive)]], `${size(used)} of ${size(S.total)} used`))];
+  if (!d) return h('section', null, head, h('p', { class: 'quiet' }, `${APP} didn’t create this drive, so it can’t change its size. Windows can: Settings, System, Storage, Disks & volumes.`));
+  const fixed = d.file_bytes + 2 ** 30 >= d.size_bytes;
+  const now = Math.floor(d.size_bytes / 2 ** 30), want = number(working.get('size') ?? now + 50, { min: String(now + 1), step: '1', id: 'f-New-size-GB-' });
+  const say = h('p', { class: 'hint' });
+  const check = () => {
+    const extra = (Number(want.value) - d.size_bytes / 2 ** 30) * 2 ** 30;
+    say.className = 'hint';
+    if (!(extra >= 2 ** 30)) say.replaceChildren(`It can only grow: ReFS drives can’t shrink.`);
+    else if (fixed) {
+      say.replaceChildren(`The disk file has a fixed size, so it takes the extra ${size(extra)} at once. The drive holding it has ${size(d.host_free)} free.`);
+      if (extra + 2 * 2 ** 30 > d.host_free) say.className = 'hint warning';
+    } else {
+      say.replaceChildren(`The disk file grows only as data is written, so the extra size takes no space until it is used.`);
+      if (Number(want.value) * 2 ** 30 > d.file_bytes + d.host_free) { say.className = 'hint warning'; say.append(` Note: the drive holding it has only ${size(d.host_free)} free, so it can fill up before the Dev Drive does.`); }
+    }
+  };
+  want.oninput = () => { working.set('size', want.value); check(); };
+  check();
+  const resizing = working.has('resize');
+  return h('section', null, head,
+    h('form', { class: 'inline', onsubmit: e => { e.preventDefault(); resize(Number(want.value)); } },
+      h('label', { for: want.id }, 'Size (GB)'), want,
+      h('button', { disabled: resizing, 'data-tip': 'Asks for admin rights' }, icon(resizing ? 'spinner' : 'shield'), resizing ? 'Resizing…' : 'Resize')),
+    say,
+    h('h3', null, 'Disk file'),
+    h('p', { class: 'quiet' }, h('span', { class: 'path' }, d.file), ` takes ${size(d.file_bytes)} for ${size(d.used_bytes)} of data. The drive holding it has ${size(d.host_free)} free. `
+      + (d.can_compact ? `${APP} shrinks it by itself while you’re away, without asking for admin rights.` : 'To let it be shrunk, run: wtm drive enable-compact')),
+    d.can_compact && h('div', { class: 'buttons' }, h('button', { disabled: working.has('disk'), onclick: compact }, working.has('disk') ? icon('spinner') : null, working.get('disk') || 'Shrink now')));
+}
+
+async function resize(gb) {
+  if (!await ask(`Resize the Dev Drive to ${gb} GB?`, `Windows asks for admin rights. If Windows can’t grow the drive while it is in use, it takes the drive offline for a moment, so nothing may have a file open on it.`, 'Resize')) return;
+  working.set('resize', 1); drawMain(); toast('Resizing the Dev Drive…', 'busy');
+  try { const s = await call('drive_resize', { size_gb: gb }); working.delete('size'); toast(`The Dev Drive now has ${size(s.size_bytes)}.`); } catch (e) { fail(e); }
+  working.delete('resize'); await refresh(); drawMain();
 }
 
 const compact = act(async () => {
@@ -328,7 +511,9 @@ const compact = act(async () => {
 // ---- activity ----
 
 const secs = ms => ms < 10000 ? (ms / 1000).toFixed(1) + ' s' : ms < 120000 ? Math.round(ms / 1000) + ' s' : (ms / 60000).toFixed(1) + ' min';
-const OPS = { create: 'Create a worktree', remove: 'Delete a worktree', 'remove-stray': 'Delete one wtm didn’t make', golden: 'Build a golden', fetch: 'Fetch' };
+const OPS = { create: 'Create a worktree', remove: 'Delete a worktree', 'remove-stray': `Delete one not managed by ${APP}`, golden: 'Build a base checkout', fetch: 'Fetch' };
+/** Log entries are named for the CLI; the window uses its own words. */
+const action = a => a.replace('golden', 'base').replace('trash', 'archive');
 let logFilter = 'all';
 
 async function activityPage() {
@@ -336,8 +521,8 @@ async function activityPage() {
   const phases = list => list.map(([p, ms]) => `${p} ${secs(ms)}`).join(' · ');
   const shown = logs.filter(l => logFilter === 'all' || (logFilter === 'failed' ? /fail/.test(l.action) : l.action === logFilter));
   const actions = [...new Set(logs.map(l => l.action))].sort();
-  return [h('div', { class: 'head' }, h('div', null, h('h1', null, 'Activity'), h('p', { class: 'quiet' }, 'How long things took over the last 30 days, and what wtm did.')),
-      h('button', { onclick: drawMain }, 'Reload')),
+  return [h('div', { class: 'head' }, h('div', null, h('h1', null, 'Activity'), h('p', { class: 'quiet' }, `How long things took over the last 30 days, and what ${APP} did.`)),
+      ib('refresh', 'Reload', drawMain, { cls: 'tip-below tip-end' })),
     m.summary.length ? h('table', null,
       h('thead', null, h('tr', null, h('th', null, ''), h('th', { class: 'num' }, 'Done'), h('th', { class: 'num' }, 'Last'), h('th', { class: 'num' }, 'Median'),
         h('th', { class: 'num opt' }, '95%'), h('th', { class: 'num opt' }, 'Slowest'))),
@@ -349,30 +534,33 @@ async function activityPage() {
       : h('p', { class: 'empty' }, 'Nothing timed yet. Timings appear once worktrees are created or deleted.'),
     m.recent.length > 0 && h('section', null, h('h2', null, 'Recent'),
       h('table', null, h('tbody', null, m.recent.map(x => h('tr', null,
+        h('td', { class: 'st-cell' }, state(x.ok ? 'done' : 'failed')),
         h('td', { class: 'quiet' }, age(x.time)),
-        h('td', { class: 'name' }, `${OPS[x.op] || x.op}: ${x.subject || x.repo}`, h('div', { class: 'quiet small' }, [x.repo, x.ok ? x.detail : null].filter(Boolean).join(' · ')),
-          !x.ok && h('div', { class: 'warning small' }, 'Failed: ' + x.detail)),
+        h('td', { class: 'name' }, `${OPS[x.op] || x.op}: ${x.subject || x.repo}`, h('div', { class: 'quiet small' }, [x.repo, x.ok ? named(x.detail) : null].filter(Boolean).join(' · ')),
+          !x.ok && h('div', { class: 'warning small' }, 'Failed: ' + named(x.detail))),
         h('td', { class: 'num' }, secs(x.ms)),
         h('td', { class: 'quiet small opt' }, phases(x.phases))))))),
     h('section', null, h('h2', null, 'Log'),
       h('div', { class: 'buttons' }, h('select', { 'aria-label': 'Show', onchange: e => { logFilter = e.target.value; drawMain(); } },
-        [['all', 'Everything'], ['failed', 'Only failures'], ...actions.map(a => [a, a])].map(([v, t]) => h('option', { value: v, selected: v === logFilter }, t)))),
+        [['all', 'Everything'], ['failed', 'Only failures'], ...actions.map(a => [a, action(a)])].map(([v, t]) => h('option', { value: v, selected: v === logFilter }, t)))),
       shown.length ? h('table', null, h('tbody', null, shown.map(l => h('tr', null,
-        h('td', { class: 'quiet' }, age(l.time)), h('td', { class: /fail/.test(l.action) ? 'warning' : 'quiet' }, l.action), h('td', { class: 'path' }, l.detail)))))
+        h('td', { class: 'quiet' }, age(l.time)), h('td', { class: /fail/.test(l.action) ? 'warning' : 'quiet' }, action(l.action)), h('td', { class: 'path' }, l.detail)))))
         : h('p', { class: 'empty' }, 'Nothing logged.'),
-      h('p', { class: 'quiet small' }, 'Errors of the background process are in daemon.log in the wtm folder of your profile (.config\\wtm).'))];
+      h('p', { class: 'quiet small' }, 'Errors of the background process are in daemon.log, in the folder .config\\wtm of your profile.'))];
 }
 
-// ---- trash ----
+// ---- archive ----
 
-function trashPage() {
+async function trashPage() {
+  const c = await config().catch(() => null);
   const repo = id => S.repos.find(r => r.repo.id === id)?.repo.name;
-  return [h('div', { class: 'head' }, h('div', null, h('h1', null, 'Trash'), h('p', { class: 'quiet' }, 'Uncommitted work from deleted worktrees.'))),
-    S.trash.length ? h('table', null, h('tbody', null, S.trash.map(t => h('tr', null, h('td', { class: 'name' }, t.name, h('div', { class: 'quiet small' }, repo(t.repo) || 'repo removed')), h('td', { class: 'quiet' }, age(t.created)), h('td', { class: 'path quiet opt' }, t.path),
-      h('td', { class: 'acts' }, t.head && repo(t.repo) && h('button', { class: 'plain', disabled: working.has('t' + t.id), onclick: act(async () => {
+  return [h('div', { class: 'head' }, h('div', null, h('h1', null, 'Archive'),
+      h('p', { class: 'quiet' }, 'Uncommitted work from deleted worktrees: changed and new files, and commits on no branch.' + (c ? ` Each is kept for ${plural(c.trash_days, 'day')}, then deleted for good.` : '')))),
+    S.trash.length ? h('table', null, h('tbody', null, S.trash.map(t => h('tr', null, h('td', { class: 'name' }, t.name, h('div', { class: 'quiet small' }, repo(t.repo) || 'repo removed')), h('td', { class: 'quiet' }, ago(t.created)), h('td', { class: 'path quiet opt' }, t.path),
+      h('td', { class: 'acts' }, t.head && repo(t.repo) && ib('restore', `Restore ${t.name}`, act(async () => {
         const w = await during('t' + t.id, '', () => call('restore', { id: t.id, name: null })); toast(`${w.name} is back.`);
-      }) }, 'Restore'))))))
-      : h('p', { class: 'empty' }, 'The trash is empty.')];
+      }), { busy: working.has('t' + t.id), tip: 'Restore it as a worktree', cls: 'tip-end' }))))))
+      : h('p', { class: 'empty' }, 'The archive is empty.')];
 }
 
 // ---- wizard ----
@@ -403,16 +591,16 @@ function choices() {
 function wizardPage() {
   const w = wiz;
   const title = (t, path) => h('div', { class: 'head' }, h('div', null, h('h1', null, t), path && h('p', { class: 'quiet path' }, path)));
-  const note = [w.busy && h('p', { class: 'msg quiet' }, w.busy), w.error && h('p', { class: 'msg error' }, w.error)];
+  const note = [w.busy && h('p', { class: 'msg quiet doing' }, icon('spinner'), w.busy), w.error && h('p', { class: 'msg error' }, icon('error'), named(w.error))];
   if (w.step === 'pick') {
     const p = h('input', { type: 'text', size: 50, 'aria-label': 'Repo folder', placeholder: 'C:\\src\\my-repo', value: w.typed || '', oninput: e => { w.typed = e.target.value; } });
-    return [title('Add a repo'), h('p', { class: 'msg' }, 'Pick the repo’s folder. wtm looks at it and shows a plan first. Your folder isn’t changed.'),
-      h('form', { onsubmit: e => { e.preventDefault(); inspectFolder(p.value.trim()); } }, p, ' ', h('button', { type: 'button', disabled: w.busy, onclick: async () => inspectFolder(await invoke('pick_folder')) }, 'Browse'), ' ', h('button', { class: 'main', disabled: w.busy }, 'Continue')), note];
+    return [title('Add a repo'), h('p', { class: 'msg' }, 'Pick the repo’s folder. It is looked at first, and you see a plan before anything happens. Your folder isn’t changed.'),
+      h('form', { onsubmit: e => { e.preventDefault(); inspectFolder(p.value.trim()); } }, p, ' ', h('button', { type: 'button', disabled: w.busy, onclick: async () => inspectFolder(await invoke('pick_folder')) }, icon('folder'), 'Browse'), ' ', h('button', { class: 'main', disabled: w.busy }, 'Continue')), note];
   }
   if (w.step === 'plan') return [title('Add a repo', w.i.path), checks(w.i), options(), note,
     h('div', { class: 'buttons' }, h('button', { class: 'main', disabled: w.busy || w.i.checks.some(c => c.level === 'blocker'), onclick: tryTo('Working out the steps…', async () => wizardGo({ plan: await call('setup_plan', { choices: choices() }), step: 'review' })) }, 'Show the steps'), h('button', { onclick: startWizard }, 'Back'))];
   if (w.step === 'review') return [title('Review the steps'), h('p', { class: 'msg' }, `Your folder ${w.i.path} isn’t changed. The steps need about ${size(w.plan.estimate_bytes)} on the Dev Drive.`),
-    stepList(w.plan.steps, true), w.plan.warnings.map(x => h('p', { class: 'msg warning' }, x)), note,
+    stepList(w.plan.steps, true), w.plan.warnings.map(x => h('p', { class: 'msg warning' }, icon('warn'), named(x))), note,
     h('div', { class: 'buttons' }, h('button', { class: 'main', disabled: w.busy, onclick: runSetup }, 'Start'), h('button', { onclick: () => wizardGo({ step: 'plan', error: null }) }, 'Back'))];
   if (w.step === 'run') return [title(w.done ? 'Ready' : w.error ? 'Setup stopped' : 'Setting up…'), stepList(w.progress || w.plan.steps, false), note,
     w.done && [h('p', { class: 'msg' }, `Use ${w.plan.dest} from now on. Finish to keep this setup, or undo it to go back to how things were.`),
@@ -421,15 +609,16 @@ function wizardPage() {
     w.error && !w.done && h('div', { class: 'buttons' }, h('button', { class: 'main', onclick: runSetup }, 'Try again'), h('button', { class: 'bad', onclick: undo }, 'Undo'))];
 }
 
-const checks = i => h('ul', { class: 'steps' }, i.checks.map(c => h('li', null, h('span', { class: c.level }, { ok: 'OK', warning: 'Note', blocker: 'Problem' }[c.level]), h('div', null, c.name, h('div', { class: 'quiet small' }, c.detail)))));
-const stepList = (steps, cmds) => h('ol', { class: 'steps' }, steps.map((s, n) => h('li', null, h('span', { class: cmds ? 'quiet' : s.state }, cmds ? n + 1 : { waiting: '', running: 'Running', done: 'Done', failed: 'Failed' }[s.state]),
-  h('div', null, s.title, s.admin && h('span', { class: 'admin' }, '  asks for admin rights'), cmds ? h('pre', null, s.commands.join('\n')) : s.detail && s.state !== 'failed' && h('div', { class: 'quiet small' }, s.detail)))));
+const checks = i => h('ul', { class: 'steps' }, i.checks.map(c => h('li', null, state(c.level), h('div', null, c.name, h('div', { class: 'quiet small' }, named(c.detail))))));
+const stepList = (steps, cmds) => h('ol', { class: 'steps' }, steps.map((s, n) => h('li', { class: cmds ? null : s.state }, cmds ? h('span', { class: 'quiet n' }, n + 1) : state(s.state),
+  h('div', null, named(s.title), s.admin && h('span', { class: 'admin' }, icon('shield'), 'asks for admin rights'),
+    cmds ? h('pre', null, s.commands.join('\n')) : s.detail && s.state !== 'failed' && h('div', { class: 'quiet small' }, named(s.detail))))));
 
 function options() {
   const { i, o, c, v } = wiz;
   const quota = number(o.quota, { min: '0.001', oninput: e => { o.quota = e.target.value; o.ownQuota = e.target.value !== ''; say(); } });
-  const advice = h('div', { class: 'hint', 'aria-live': 'polite' });
-  // What fits depends on the drive and the goldens, so ask again after each of those changes.
+  const advice = h('div', { 'aria-live': 'polite' });
+  // What fits depends on the drive and the base checkouts, so ask again after each of those changes.
   let asked = 0, timer;
   const later = () => { clearTimeout(timer); timer = setTimeout(suggest, 300); };
   async function suggest() {
@@ -442,17 +631,17 @@ function options() {
   }
   function say() {
     const a = wiz.advice, q = Number(o.quota) * 2 ** 30;
-    if (!a) return advice.replaceChildren('The suggestion appears once the drive above is valid.');
+    if (!a) return advice.replaceChildren(h('p', null, 'The suggestion appears once the drive above is valid.'));
     const n = Math.floor(q / a.rebuilt_bytes);
     advice.replaceChildren(
-      h('p', null, `Suggested: ${a.quota_gb} GB. The quota covers what worktrees don’t share with the golden, mostly rebuilt output.`),
-      h('p', null, a.rebuilt_bytes ? `A worktree that rebuilds everything takes about ${size(a.rebuilt_bytes)}` + (q && n < 100 ? `, so ${n || 'not even 1'} would fit in this quota.` : '.') : 'This folder has no build output, so the suggestion is a guess. You can change it later in the repo’s settings.'),
-      h('p', null, `The copy and the goldens take up to ${size(a.once_bytes)}, once. That leaves ${size(a.room_bytes)} on the drive for its worktrees.`),
-      ...(q > a.room_bytes ? [h('p', { class: 'warning' }, 'This is more than the drive has left. Idle worktrees will be removed earlier to keep space free.')] : []));
+      h('p', null, `Suggested: ${a.quota_gb} GB. `, explain(limitText(c))),
+      h('p', null, a.rebuilt_bytes ? `A worktree that rebuilds everything takes about ${size(a.rebuilt_bytes)}` + (q && n < 100 ? `, so ${n || 'not even 1'} would fit in this limit.` : '.') : 'This folder has no build output, so the suggestion is a guess. You can change it later in the repo’s settings.'),
+      h('p', null, `The copy and the base checkouts take up to ${size(a.once_bytes)}, once. That leaves ${size(a.room_bytes)} on the drive for its worktrees.`),
+      ...(q > a.room_bytes ? [h('p', { class: 'warning' }, 'This is more than the drive has left. Idle worktrees will be deleted earlier to keep space free.')] : []));
   }
   const some = i.solutions.length + i.projects.length > 0;
-  const group = (label, l) => l.length > 0 && h('optgroup', { label }, l.map(x => h('option', { value: x, selected: x === o.main }, x)));
-  const main = some && h('select', { onchange: e => { o.main = e.target.value; } }, h('option', { value: '' }, 'None'), group('Solutions', i.solutions), group('Projects', i.projects));
+  const optgroup = (label, l) => l.length > 0 && h('optgroup', { label }, l.map(x => h('option', { value: x, selected: x === o.main }, x)));
+  const main = some && h('select', { onchange: e => { o.main = e.target.value; } }, h('option', { value: '' }, 'None'), optgroup('Solutions', i.solutions), optgroup('Projects', i.projects));
   const text = (k, extra) => h('input', { type: 'text', value: o[k], oninput: e => { o[k] = e.target.value; later(); }, ...extra });
   const num = k => number(o[k], { oninput: e => { o[k] = e.target.value; later(); } });
   const toggle = (set, v, label) => h('label', null, h('input', { type: 'checkbox', checked: set.has(v), onchange: e => { e.target.checked ? set.add(v) : set.delete(v); later(); } }), ' ', label);
@@ -476,14 +665,14 @@ function options() {
   if (wiz.advice) say();
   suggest();
   return h('section', null, h('h2', null, 'Options'), h('div', { class: 'form' },
-    c.root && S.repos.length ? field('Dev Drive', h('span', { class: 'path' }, o.root), 'All repos use the same wtm folder.') : field('Dev Drive', place(),
-      o.newDrive ? 'A virtual disk in one file. Windows asks for admin rights once.' : `${o.root[0].toUpperCase() === i.path[0].toUpperCase() ? 'The repo stays where it is.' : `The repo is copied to ${o.root.replace(/[^\\]+$/, '') + i.path.split('\\').pop()}.`} Goldens and worktrees go in ${o.root}.`),
-    o.newDrive && [field('Disk file', text('file', { size: 34 })), field('Size (GB)', num('size'), 'At least 51.'), field('Drive letter', choose(o.letter, v.letters.map(l => [l, `${l}:`]), x => { o.letter = x; later(); })),
-      h('div', { class: 'wide' }, flag('fixed', 'Reserve the full size now. Otherwise the file grows as needed, and wtm shrinks it again'))],
-    i.long_lived.length > 0 && [h('span', { class: 'k' }, 'Also build a golden for'), h('div', { class: 'checks' }, i.long_lived.map(b => toggle(o.goldens, b, b)), h('p', { class: 'hint' }, 'For branches you often start from. Each costs one full tree.'))],
+    c.root && S.repos.length ? field('Dev Drive', h('span', { class: 'path' }, o.root), 'All repos use the same folder.') : field('Dev Drive', place(),
+      o.newDrive ? 'A virtual disk in one file. Windows asks for admin rights once.' : `${o.root[0].toUpperCase() === i.path[0].toUpperCase() ? 'The repo stays where it is.' : `The repo is copied to ${o.root.replace(/[^\\]+$/, '') + i.path.split('\\').pop()}.`} Base checkouts and worktrees go in ${o.root}.`),
+    o.newDrive && [field('Disk file', text('file', { size: 34 })), field('Size (GB)', num('size'), [h('p', null, 'At least 51.'), h('p', { class: 'warning' }, icon('warn'), ' Pick with room to spare: the drive can be made bigger later in Settings, but never smaller, because ReFS drives can’t shrink.')]), field('Drive letter', choose(o.letter, v.letters.map(l => [l, `${l}:`]), x => { o.letter = x; later(); })),
+      h('div', { class: 'wide' }, flag('fixed', 'Reserve the full size now. Otherwise the file grows as needed, and is shrunk again while you’re away'))],
+    i.long_lived.length > 0 && [h('span', { class: 'k' }, 'Also make a base checkout for'), h('div', { class: 'checks' }, i.long_lived.map(b => toggle(o.goldens, b, b)), h('p', { class: 'hint' }, 'For branches you often start from. Each takes up to the space of one full tree.'))],
     i.worktrees.length > 0 && [h('span', { class: 'k' }, 'Bring along worktrees'), h('div', { class: 'checks' }, i.worktrees.map(w => toggle(o.migrate, w.path, `${w.path}${w.dirty ? ' (has changes)' : ''}`)), h('p', { class: 'hint' }, 'They are copied. The originals stay.'))],
     some && field('Main solution or project', main, 'Optional. Pick the one you build most, and new worktrees don’t have to compile it again. It is built once now; if that fails, setup goes on. Either way worktrees start with the build output this folder has.'),
-    field('Quota (GB)', quota, advice), field('Idle limit (hours)', num('idle')),
+    field('Worktree space limit (GB)', quota, advice), field('Idle limit (hours)', num('idle'), 'Unpinned worktrees nobody used for this long are deleted; uncommitted work is archived first.'),
     h('div', { class: 'wide' }, flag('hooks', 'Install the Claude Code hooks'))));
 }
 

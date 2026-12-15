@@ -72,7 +72,7 @@ fn update_state(check: bool) -> Value {
 
 #[tauri::command(async)]
 fn update_install(app: AppHandle) -> Result<(), String> {
-    let r = UPDATES.lock().unwrap().latest.clone().or_else(look_for_update).ok_or("wtm is up to date")?;
+    let r = UPDATES.lock().unwrap().latest.clone().or_else(look_for_update).ok_or("Worktree Manager is up to date")?;
     install_update(&app, &r)
 }
 
@@ -176,11 +176,11 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![call, pick_folder, open_worktree, hooks, autostart, update_state, update_install])
         .setup(|app| {
-            let open = MenuItem::with_id(app, "open", "Open wtm", true, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "Open Worktree Manager", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             TrayIconBuilder::with_id("tray")
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("wtm")
+                .tooltip("Worktree Manager")
                 .menu(&Menu::with_items(app, &[&open, &quit])?)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, e| match e.id.as_ref() {
@@ -203,20 +203,20 @@ fn main() {
                 loop {
                     let s: Result<Status, _> = daemon(&Request::Status);
                     let (tip, alerts) = match &s {
-                        Ok(s) if s.root.as_os_str().is_empty() => ("wtm: not set up".into(), vec![]),
+                        Ok(s) if s.root.as_os_str().is_empty() => ("Worktree Manager: not set up".into(), vec![]),
                         Ok(s) => {
                             let mut a = s.alerts.clone();
                             a.extend(s.error.clone());
-                            (format!("wtm: worktrees use {}, {} free", gb(s.exclusive), gb(s.free)), a)
+                            (format!("Worktree Manager: worktrees use {}, {} free", gb(s.exclusive), gb(s.free)), a)
                         }
-                        Err(e) => (format!("wtm: {e}"), vec![]),
+                        Err(e) => (format!("Worktree Manager: {e}"), vec![]),
                     };
                     if let Some(t) = h.tray_by_id("tray") {
                         let _ = t.set_tooltip(Some(tip.chars().take(120).collect::<String>()));
                     }
                     for a in &alerts {
                         if !told.contains(a) {
-                            let _ = h.notification().builder().title("wtm").body(a).show();
+                            let _ = h.notification().builder().title("Worktree Manager").body(a).show();
                         }
                     }
                     told = alerts.into_iter().collect();
@@ -242,8 +242,8 @@ fn main() {
                                 }
                             }
                             if !done && told != r.version {
-                                let _ = h.notification().builder().title("wtm")
-                                    .body(format!("wtm {} is available. Open wtm to update.", r.version)).show();
+                                let _ = h.notification().builder().title("Worktree Manager")
+                                    .body(format!("Worktree Manager {} is available. Open it to update.", r.version)).show();
                                 told = r.version.clone();
                             }
                         }
@@ -261,5 +261,5 @@ fn main() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("wtm could not start");
+        .expect("Worktree Manager could not start");
 }

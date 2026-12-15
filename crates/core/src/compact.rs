@@ -90,7 +90,7 @@ pub fn uninstall_elevated(letter: char) -> Result<()> {
     Ok(())
 }
 
-struct Volume(HANDLE);
+pub(crate) struct Volume(HANDLE);
 impl Drop for Volume {
     fn drop(&mut self) {
         unsafe { CloseHandle(self.0) };
@@ -98,7 +98,7 @@ impl Drop for Volume {
 }
 
 /// Exclusive use of the volume. Windows grants it only when no file on it is open.
-fn lock(letter: char) -> Result<Volume> {
+pub(crate) fn lock(letter: char) -> Result<Volume> {
     let p: Vec<u16> = format!(r"\\.\{letter}:").encode_utf16().chain(Some(0)).collect();
     let h = unsafe { CreateFileW(p.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
     if h == INVALID_HANDLE_VALUE {
@@ -131,6 +131,13 @@ pub fn compact_elevated(file: &Path, letter: char, at_boot: bool) -> Result<Comp
         Ok(())
     })();
     // Whatever happened, bring the drive back.
+    reattach(file, letter, at_boot)?;
+    r?;
+    Ok(Compacted { before, after: std::fs::metadata(file)?.len() })
+}
+
+/// Attach a disk taken offline by `lock` and `detach` again, and wait for its drive letter.
+pub(crate) fn reattach(file: &Path, letter: char, at_boot: bool) -> Result<()> {
     let mut back = drive::attach(file, at_boot, true);
     for _ in 0..5 {
         if back.is_ok() { break }
@@ -143,8 +150,7 @@ pub fn compact_elevated(file: &Path, letter: char, at_boot: bool) -> Result<Comp
         ensure!(t.elapsed() < Duration::from_secs(30), "the disk is attached, but {letter}: did not come back");
         std::thread::sleep(Duration::from_millis(200));
     }
-    r?;
-    Ok(Compacted { before, after: std::fs::metadata(file)?.len() })
+    Ok(())
 }
 
 // ---- runs as the user ----
@@ -155,6 +161,9 @@ pub struct DriveStatus {
     pub letter: char,
     pub file_bytes: u64,
     pub used_bytes: u64,
+    /// Size of the Dev Drive itself.
+    #[serde(default)]
+    pub size_bytes: u64,
     /// Free space on the drive that holds the file.
     pub host_free: u64,
     /// The task exists, so compacting needs no admin rights.
@@ -175,7 +184,7 @@ pub fn status(eng: &Engine) -> Result<Option<DriveStatus>> {
     let letter = letter_of(&eng.root()?)?;
     let (free, total) = cow::volume_space(&c.root)?;
     let (file_bytes, host_free) = (std::fs::metadata(&file)?.len(), cow::volume_space(&file)?.0);
-    Ok(Some(DriveStatus { file_bytes, host_free, file, letter, used_bytes: total - free, can_compact: enabled(letter) }))
+    Ok(Some(DriveStatus { file_bytes, host_free, file, letter, used_bytes: total - free, size_bytes: total, can_compact: enabled(letter) }))
 }
 
 impl DriveStatus {
@@ -258,13 +267,7 @@ pub fn compact(eng: &Engine) -> Result<Compacted> {
     let s = status(eng)?.context("the drive went away")?;
     // From here on every request that needs the drive gets a clear answer instead of an odd error.
     let _hold = eng.take_offline()?;
-    for r in eng.reg().repos()? {
-        for w in git::worktrees(&r.path).unwrap_or_default() {
-            if w.path.exists() {
-                let _ = git::run(&w.path, &["fsmonitor--daemon", "stop"]);
-            }
-        }
-    }
+    stop_fsmonitors(eng)?;
     // ReFS places new data onwards from where it wrote last. Attaching the disk again resets that, so
     // the zeros land in the old blocks and not in never used space.
     let first = run_helper(s.letter)?;
@@ -272,6 +275,40 @@ pub fn compact(eng: &Engine) -> Result<Compacted> {
     let c = Compacted { before: first.before, ..run_helper(s.letter)? };
     eng.log("compact", &format!("{}: {:.1} GB to {:.1} GB", s.file.display(), c.before as f64 / 1e9, c.after as f64 / 1e9));
     Ok(c)
+}
+
+/// git's file watchers keep files on the drive open, which would stop it from going offline.
+fn stop_fsmonitors(eng: &Engine) -> Result<()> {
+    for r in eng.reg().repos()? {
+        for w in git::worktrees(&r.path).unwrap_or_default() {
+            if w.path.exists() {
+                let _ = git::run(&w.path, &["fsmonitor--daemon", "stop"]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Make the Dev Drive bigger. Asks for admin rights. ReFS can't shrink, so it only grows.
+pub fn resize(eng: &Engine, size_gb: u64) -> Result<DriveStatus> {
+    let s = status(eng)?.context("wtm didn't create this drive, so it can't resize it; use Windows Settings, System, Storage, Disks & volumes")?;
+    let new = size_gb << 30;
+    ensure!(size_gb >= drive::MIN_GB, "a Dev Drive must be at least {} GB", drive::MIN_GB);
+    ensure!(new >= s.size_bytes + (1 << 30), "the drive has {:.1} GB already; it can only grow", s.size_bytes as f64 / (1u64 << 30) as f64);
+    // A fixed-size file takes all of its size at once; an expandable one only grows as data is written.
+    let fixed = s.file_bytes + (1 << 30) >= s.size_bytes;
+    if fixed {
+        let need = new - s.file_bytes + (2 << 30);
+        ensure!(s.host_free >= need, "the disk file has a fixed size, so it needs {:.0} GB more on the drive that holds it, which has {:.0} GB free",
+            need as f64 / (1u64 << 30) as f64, s.host_free as f64 / (1u64 << 30) as f64);
+    }
+    // Windows may have to detach the disk for a moment, so keep work off it meanwhile.
+    let _hold = eng.take_offline()?;
+    stop_fsmonitors(eng)?;
+    drive::resize(&s.file, s.letter, size_gb)?;
+    let after = status(eng)?.context("the drive went away")?;
+    eng.log("resize", &format!("{}: {:.1} GB to {:.1} GB", s.file.display(), s.size_bytes as f64 / 1e9, after.size_bytes as f64 / 1e9));
+    Ok(after)
 }
 
 /// The drive holding the disk file runs low, and compacting would help.

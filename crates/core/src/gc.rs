@@ -119,10 +119,10 @@ impl Engine {
                 if sum <= b * GB { break }
                 sum -= ex(w);
                 gone.insert(w.id);
-                plan(w, r, format!("{} is over its {b} GB quota", r.name), &mut out);
+                plan(w, r, format!("{} is over its {b} GB worktree space limit", r.name), &mut out);
             }
             if sum > b * GB {
-                out.alerts.push(format!("{} uses {:.1} GB of its {b} GB quota, and every worktree left is pinned or in use", r.name, sum / GB));
+                out.alerts.push(format!("{}: worktrees use {:.1} GB of the {b} GB space limit, and every worktree left is pinned or in use", r.name, sum / GB));
             }
         }
         let freed: f64 = keep.iter().filter(|w| gone.contains(&w.id)).map(ex).sum();
@@ -213,7 +213,7 @@ impl Engine {
         let to: PathBuf = r.dir.join("trash").join(format!("orphan-{name}-{}", self.now()));
         std::fs::rename(p, &to).with_context(|| format!("orphaned folder {} is in use", p.display()))?;
         self.reg().add_trash(&r.id, &name, &to, "", None, self.now())?;
-        self.log("orphan", &format!("{}/{name} moved to the trash", r.name));
+        self.log("orphan", &format!("{}/{name} moved to the archive", r.name));
         Ok(())
     }
 
@@ -368,7 +368,7 @@ impl Engine {
             let quota = r.settings.quota_gb.map(|q| (q * GB) as u64);
             let room = quota.unwrap_or(u64::MAX).saturating_sub(exclusive).min(s.free.saturating_sub((c.free_floor_gb * GB) as u64));
             if s.error.is_none() && quota.is_some_and(|q| exclusive as f64 > 0.9 * q as f64) {
-                s.alerts.push(format!("{}: worktrees use more than 90% of the quota", r.name));
+                s.alerts.push(format!("{}: worktrees use more than 90% of the space limit", r.name));
             }
             let mut goldens = self.reg().goldens(&r.id)?;
             for g in goldens.iter_mut().filter(|g| g.state == "ready") {

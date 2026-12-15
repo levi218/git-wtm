@@ -50,6 +50,8 @@ pub enum Request {
     Restore { id: i64, name: Option<String> },
     Gc { dry_run: bool },
     DriveStatus,
+    /// Grow the Dev Drive; asks for admin rights.
+    DriveResize { size_gb: u64 },
     Volumes,
     Compact,
     GetConfig,
@@ -249,7 +251,7 @@ fn background(eng: &Arc<Engine>) {
             eprintln!("gc: {e:#}");
         }
         refill_later(eng);
-        let away = user_idle() > Duration::from_secs(300);
+        let away = user_idle().as_secs_f64() >= eng.config().away_minutes * 60.0;
         if away {
             if let Err(e) = eng.refresh_stale() {
                 eprintln!("golden refresh: {e:#}");
@@ -300,7 +302,7 @@ fn dispatch(e: &Arc<Engine>, q: Request) -> Result<Value> {
         GoldenRemove { repo, branch } => {
             let r = e.find_repo(&repo)?;
             e.root()?;
-            let g = e.reg().goldens(&r.id)?.into_iter().find(|g| g.branch == branch && g.state == "ready").context("no such golden")?;
+            let g = e.reg().goldens(&r.id)?.into_iter().find(|g| g.branch == branch && g.state == "ready").context("no such base checkout")?;
             e.delete_golden(&r, &g)?;
             json!(null)
         }
@@ -337,6 +339,7 @@ fn dispatch(e: &Arc<Engine>, q: Request) -> Result<Value> {
             }
         }
         DriveStatus => json!(crate::compact::status(e)?),
+        DriveResize { size_gb } => json!(crate::compact::resize(e, size_gb)?),
         Volumes => json!(cow::volumes()),
         Compact => json!(crate::compact::compact(e)?),
         GetConfig => json!(e.config()),

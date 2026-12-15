@@ -41,9 +41,9 @@ enum Cmd {
         /// The new drive takes space only as it fills
         #[arg(long)]
         expandable: bool,
-        /// Long-lived branch that gets its own golden (repeatable)
-        #[arg(long)]
-        golden: Vec<String>,
+        /// Long-lived branch that gets its own base checkout (repeatable)
+        #[arg(long, alias = "golden")]
+        base: Vec<String>,
         /// Existing worktree to bring along (repeatable)
         #[arg(long)]
         migrate: Vec<PathBuf>,
@@ -52,7 +52,7 @@ enum Cmd {
         quota_gb: Option<f64>,
         #[arg(long)]
         idle_hours: Option<f64>,
-        /// Solution or project to build in each golden, like src/App.sln. Optional: goldens take over
+        /// Solution or project to build in each base checkout, like src/App.sln. Optional: base checkouts take over
         /// the build output the repo already has
         #[arg(long)]
         main: Option<String>,
@@ -78,8 +78,9 @@ enum Cmd {
     Enroll { path: Option<PathBuf> },
     #[command(subcommand)]
     Repo(RepoCmd),
-    #[command(subcommand)]
-    Golden(GoldenCmd),
+    /// The ready-built checkouts that worktrees are cloned from
+    #[command(subcommand, alias = "golden")]
+    Base(BaseCmd),
     /// Make a worktree and print its path
     Create {
         name: String,
@@ -96,9 +97,9 @@ enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
-    /// Delete a worktree that git has but wtm didn't make; its changes go to the trash first
+    /// Delete a worktree that git has but wtm didn't make; its changes go to the archive first
     RemoveStray { path: PathBuf },
-    /// git fetch, so goldens can tell how far behind they are
+    /// git fetch, so base checkouts can tell how far behind they are
     Fetch { repo: Option<String> },
     /// Time cloning with different thread counts, to set clone_threads
     Bench {
@@ -128,11 +129,12 @@ enum Cmd {
     /// The expandable disk file behind the Dev Drive
     #[command(subcommand)]
     Drive(DriveCmd),
-    #[command(subcommand)]
-    Trash(TrashCmd),
+    /// Uncommitted work kept from deleted worktrees
+    #[command(subcommand, alias = "trash")]
+    Archive(ArchiveCmd),
     /// What wtm did
     Log { #[arg(short, default_value_t = 30)] n: i64 },
-    /// How long creating, removing, golden builds and fetches took
+    /// How long creating, removing, base checkout builds and fetches took
     Metrics {
         #[arg(long, default_value_t = 30.0)]
         days: f64,
@@ -172,8 +174,8 @@ enum RepoCmd {
     Remove { repo: String },
 }
 #[derive(Subcommand)]
-enum GoldenCmd {
-    /// Make the golden of a branch, or refresh it
+enum BaseCmd {
+    /// Make the base checkout of a branch, or refresh it
     #[command(alias = "refresh")]
     Add { repo: String, branch: Option<String> },
     Remove { repo: String, branch: String },
@@ -192,9 +194,11 @@ enum DriveCmd {
         no_auto_mount: bool,
     },
     DisableCompact,
+    /// Make the Dev Drive bigger (it can't shrink); asks for admin rights
+    Resize { size_gb: u64 },
 }
 #[derive(Subcommand)]
-enum TrashCmd {
+enum ArchiveCmd {
     List,
     Restore { id: i64, #[arg(long)] name: Option<String> },
 }
@@ -204,6 +208,7 @@ enum Elevated {
     AllowCompact { #[arg(long)] file: PathBuf, #[arg(long)] letter: char, #[arg(long)] user: String, #[arg(long)] at_boot: bool },
     ForbidCompact { #[arg(long)] letter: char },
     Compact { #[arg(long)] file: PathBuf, #[arg(long)] letter: char, #[arg(long)] at_boot: bool },
+    Resize { #[arg(long)] file: PathBuf, #[arg(long)] letter: char, #[arg(long)] size_gb: u64 },
     Remove { #[arg(long)] file: PathBuf, #[arg(long)] letter: char, #[arg(long)] long_paths: Option<u32> },
 }
 
@@ -257,7 +262,7 @@ fn run(cli: Cli) -> Result<()> {
     let show = |v: Value| println!("{}", serde_json::to_string_pretty(&v).unwrap());
     let pid = Some(std::process::id());
     match cli.cmd {
-        Cmd::Setup { path, root, new_drive, letter, size_gb, expandable, golden, migrate, quota_gb, idle_hours, main, no_hooks, dry_run, yes, undo, finalize, rename_old } => {
+        Cmd::Setup { path, root, new_drive, letter, size_gb, expandable, base, migrate, quota_gb, idle_hours, main, no_hooks, dry_run, yes, undo, finalize, rename_old } => {
             let path = cow::clean(&path.unwrap_or(here()?));
             if undo {
                 let v: Vec<String> = call(&Request::SetupUndo { source: path })?;
@@ -280,7 +285,7 @@ fn run(cli: Cli) -> Result<()> {
                 _ => bail!("no Dev Drive yet; use --root W:\\wt for an existing one, or --new-drive D:\\wtm.vhdx to create one"),
             };
             let choices = Choices {
-                source: i.path.clone(), drive, root, dest: None, goldens: golden, migrate: migrate.iter().map(|p| cow::clean(p)).collect(),
+                source: i.path.clone(), drive, root, dest: None, goldens: base, migrate: migrate.iter().map(|p| cow::clean(p)).collect(),
                 quota_gb, idle_hours, install_hooks: !no_hooks,
                 main, settings: None,
             };
@@ -329,7 +334,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Enroll { path } => {
             let r: Repo = call(&Request::Enroll { path: cow::clean(&path.unwrap_or(here()?)) })?;
-            if js { show(json!(r)) } else { println!("Enrolled {}. Next: wtm golden add {}", r.name, r.name) }
+            if js { show(json!(r)) } else { println!("Enrolled {}. Next: wtm base add {}", r.name, r.name) }
         }
         Cmd::Repo(RepoCmd::List) => {
             let s: Status = call(&Request::Status)?;
@@ -346,9 +351,9 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Repo(RepoCmd::Remove { repo }) => {
             let v: Vec<Removed> = call(&Request::RepoRemove { repo: repo_key(Some(repo))?, pid })?;
-            println!("Removed {} worktrees; {} had changes and are in the trash", v.len(), v.iter().filter(|r| r.archived.is_some()).count());
+            println!("Removed {} worktrees; {} had changes and are in the archive", v.len(), v.iter().filter(|r| r.archived.is_some()).count());
         }
-        Cmd::Golden(GoldenCmd::Add { repo, branch }) => {
+        Cmd::Base(BaseCmd::Add { repo, branch }) => {
             let key = repo_key(Some(repo))?;
             let branch = match branch {
                 Some(b) => b,
@@ -360,11 +365,11 @@ fn run(cli: Cli) -> Result<()> {
             };
             let g: Golden = call(&Request::GoldenRefresh { repo: key, branch })?;
             if js { show(json!(g)) } else { {
-                println!("Golden of {} is at {}", g.branch, &g.commit[..10]);
+                println!("Base checkout of {} is at {}", g.branch, &g.commit[..10]);
                 if let Some(n) = &g.note { println!("The build failed, so it may lack some build output: {n}") }
             } }
         }
-        Cmd::Golden(GoldenCmd::Remove { repo, branch }) => call::<Value>(&Request::GoldenRemove { repo: repo_key(Some(repo))?, branch }).map(|_| ())?,
+        Cmd::Base(BaseCmd::Remove { repo, branch }) => call::<Value>(&Request::GoldenRemove { repo: repo_key(Some(repo))?, branch }).map(|_| ())?,
         Cmd::Create { name, repo, base, branch } => {
             let w: Worktree = call(&Request::Create(CreateReq { repo: repo_key(repo)?, name, base, branch, creator: "manual".into(), ..Default::default() }))?;
             if js { show(json!(w)) } else { println!("{}", w.path.display()) }
@@ -395,7 +400,7 @@ fn run(cli: Cli) -> Result<()> {
             let s: Status = call(&Request::Fetch { repo: key.clone() })?;
             let r = s.repos.into_iter().find(|r| r.repo.id == key || r.repo.name.eq_ignore_ascii_case(&key) || cow::path_key(&r.repo.path) == cow::path_key(&PathBuf::from(&key)));
             if js { show(json!(r)) } else if let Some(r) = r {
-                for g in r.goldens.iter().filter(|g| g.state == "ready") { println!("golden {:<20} {}", g.branch, behind(g)) }
+                for g in r.goldens.iter().filter(|g| g.state == "ready") { println!("base {:<20} {}", g.branch, behind(g)) }
             }
         }
         Cmd::Bench { repo, threads, files } => {
@@ -457,6 +462,11 @@ fn run(cli: Cli) -> Result<()> {
             let c: compact::Compacted = call(&Request::Compact)?;
             println!("{} before, {} now", gb(c.before), gb(c.after));
         }
+        Cmd::Drive(DriveCmd::Resize { size_gb }) => {
+            std::env::set_current_dir(std::env::var_os("SystemRoot").unwrap_or("C:\\".into()))?;
+            let s: compact::DriveStatus = call(&Request::DriveResize { size_gb })?;
+            println!("{}: is now {}", s.letter, gb(s.size_bytes));
+        }
         Cmd::Drive(DriveCmd::EnableCompact { file, no_auto_mount }) => {
             let mut c: Config = call(&Request::GetConfig)?;
             let letter = cow::volume_root(&c.root)?.to_string_lossy().chars().next().context("no drive letter")?.to_ascii_uppercase();
@@ -473,13 +483,13 @@ fn run(cli: Cli) -> Result<()> {
             c.disk_file = None;
             call::<Value>(&Request::SetConfig { config: c })?;
         }
-        Cmd::Trash(TrashCmd::List) => {
+        Cmd::Archive(ArchiveCmd::List) => {
             let s: Status = call(&Request::Status)?;
             if js { show(json!(s.trash)) } else {
                 for t in &s.trash { println!("{:>4}  {:<24} {:>7} ago  {}", t.id, t.name, age(t.created), t.path.display()) }
             }
         }
-        Cmd::Trash(TrashCmd::Restore { id, name }) => println!("{}", call::<Worktree>(&Request::Restore { id, name })?.path.display()),
+        Cmd::Archive(ArchiveCmd::Restore { id, name }) => println!("{}", call::<Worktree>(&Request::Restore { id, name })?.path.display()),
         Cmd::Log { n } => {
             let v: Vec<LogEntry> = call(&Request::Logs { n })?;
             if js { show(json!(v)) } else { v.iter().rev().for_each(|l| println!("{:>7}  {:<14} {}", age(l.time), l.action, l.detail)) }
@@ -539,6 +549,7 @@ fn run(cli: Cli) -> Result<()> {
                 Elevated::AllowCompact { file, letter, user, at_boot } => compact::install_elevated(&file, letter, at_boot, &user).map(|_| json!(null)),
                 Elevated::ForbidCompact { letter } => compact::uninstall_elevated(letter).map(|_| json!(null)),
                 Elevated::Compact { file, letter, at_boot } => compact::compact_elevated(&file, letter, at_boot).map(|c| json!(c)),
+                Elevated::Resize { file, letter, size_gb } => drive::resize_elevated(&file, letter, size_gb).map(|_| json!(null)),
                 Elevated::Remove { file, letter, long_paths } => drive::remove_elevated(&file, letter, long_paths).map(|_| json!(null)),
             };
             let v = match r { Ok(v) => json!({ "ok": v }), Err(e) => json!({ "error": format!("{e:#}") }) };
@@ -553,7 +564,7 @@ fn print_inspection(i: &Inspection) {
         println!("{} {:<17} {}", match c.level { Level::Ok => "ok     ", Level::Warning => "warning", Level::Blocker => "BLOCKER" }, c.name, c.detail);
     }
     if !i.long_lived.is_empty() {
-        println!("        Long-lived branches that could get their own golden: {}", i.long_lived.join(", "));
+        println!("        Long-lived branches that could get their own base checkout: {}", i.long_lived.join(", "));
     }
 }
 
@@ -576,7 +587,7 @@ fn print_status(s: &Status) {
     for r in &s.repos {
         println!("\n{}  {}", r.repo.name, r.repo.path.display());
         println!("  {} of {} used{}", gb(r.exclusive), r.quota.map_or("no quota".into(), |q| format!("the {} quota", gb(q))), r.fits.map(|n| format!("; about {n} more fit")).unwrap_or_default());
-        for g in &r.goldens { println!("  golden {:<20} {} {}", g.branch, &g.commit[..10], if g.state == "ready" { behind(g) } else { g.state.clone() }) }
+        for g in &r.goldens { println!("  base {:<20} {} {}", g.branch, &g.commit[..10], if g.state == "ready" { behind(g) } else { g.state.clone() }) }
         for w in &r.worktrees {
             println!("  {:<24} {:>10} own {:>10} shared  {:<7} active {:>6}  {}{}", w.name,
                 w.exclusive.map_or("?".into(), gb), w.shared.map_or("?".into(), gb), w.creator, age(w.last_activity), w.state, if w.pinned { ", pinned" } else { "" });

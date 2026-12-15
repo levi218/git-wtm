@@ -216,6 +216,49 @@ pub fn disable_compact(letter: char) -> Result<()> {
     elevate(&["forbid-compact".to_string(), "--letter".into(), letter.to_string()]).map(|_| ())
 }
 
+/// Runs elevated. Grows the disk file to `size_gb` and its volume with it. Windows grows an attached
+/// disk as a rule; if it refuses, the disk is detached for a moment, as for compacting.
+pub fn resize_elevated(file: &Path, letter: char, size_gb: u64) -> Result<()> {
+    check_path(file, letter)?;
+    ensure!(size_gb >= MIN_GB, "a Dev Drive must be at least {MIN_GB} GB");
+    let bytes = size_gb << 30;
+    if let Err(online) = resize_file(file, bytes) {
+        drop(crate::compact::lock(letter).with_context(|| format!("Windows couldn't grow the attached disk ({online:#})"))?);
+        detach(file)?;
+        let r = resize_file(file, bytes);
+        crate::compact::reattach(file, letter, true)?;
+        r?;
+    }
+    // The volume gets the new space. Without the cache update Windows may still see the old disk size.
+    ps(&format!("Update-HostStorageCache; $p = Get-Partition -DriveLetter {letter}; $max = ($p | Get-PartitionSupportedSize).SizeMax; \
+                 if ($max -gt $p.Size) {{ $p | Resize-Partition -Size $max }}"))?;
+    Ok(())
+}
+
+/// Only lets the size grow: without ALLOW_UNSAFE Windows refuses to cut off space a partition uses.
+fn resize_file(file: &Path, bytes: u64) -> Result<()> {
+    let t = VIRTUAL_STORAGE_TYPE {
+        DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
+        VendorId: windows_sys::core::GUID { data1: 0xec984aec, data2: 0xa0f9, data3: 0x47e9, data4: [0x90, 0x1f, 0x71, 0x41, 0x5a, 0x66, 0x34, 0x5b] },
+    };
+    let mut p: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    p.Version = OPEN_VIRTUAL_DISK_VERSION_2;
+    let mut h: HANDLE = std::ptr::null_mut();
+    let path: Vec<u16> = wide(file);
+    let e = unsafe { OpenVirtualDisk(&t, path.as_ptr(), VIRTUAL_DISK_ACCESS_NONE, OPEN_VIRTUAL_DISK_FLAG_NONE, &p, &mut h) };
+    ensure!(e == 0, "open {}: {}", file.display(), std::io::Error::from_raw_os_error(e as i32));
+    let d = Disk(h);
+    let r = RESIZE_VIRTUAL_DISK_PARAMETERS { Version: RESIZE_VIRTUAL_DISK_VERSION_1, Anonymous: RESIZE_VIRTUAL_DISK_PARAMETERS_0 { Version1: RESIZE_VIRTUAL_DISK_PARAMETERS_0_0 { NewSize: bytes } } };
+    let e = unsafe { ResizeVirtualDisk(d.0, RESIZE_VIRTUAL_DISK_FLAG_NONE, &r, std::ptr::null()) };
+    ensure!(e == 0, "resize {}: {}", file.display(), std::io::Error::from_raw_os_error(e as i32));
+    Ok(())
+}
+
+pub fn resize(file: &Path, letter: char, size_gb: u64) -> Result<()> {
+    check_path(file, letter)?;
+    elevate(&["resize".to_string(), "--file".into(), file.to_string_lossy().into_owned(), "--letter".into(), letter.to_string(), "--size-gb".into(), size_gb.to_string()]).map(|_| ())
+}
+
 pub fn create(s: &DriveSpec) -> Result<Before> {
     s.check()?;
     let mut a = vec!["create".to_string(), "--file".into(), s.file.to_string_lossy().into_owned(), "--size-gb".into(), s.size_gb.to_string(), "--letter".into(), s.letter.to_string(), "--user".into(), account()];

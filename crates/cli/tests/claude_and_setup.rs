@@ -158,7 +158,7 @@ fn setup_then_undo_then_resume_then_finalize() {
     let mut dry = args.to_vec();
     dry.push("--dry-run");
     let out = e.ok(&dry);
-    assert!(out.contains("Make the golden of release/2.0") && out.contains("Bring along"), "{out}");
+    assert!(out.contains("Make the base checkout of release/2.0") && out.contains("Bring along"), "{out}");
     assert!(out.contains("Quota for its worktrees: 10 GB (suggested"), "{out}");
     assert!(e.ok(&[&dry[..], &["--quota-gb", "90000"]].concat()).contains("more than the"), "a quota the drive can't hold gets a warning");
     let dest = e.dir.join("shop");
@@ -220,7 +220,7 @@ fn the_quota_is_suggested_from_the_build_output() {
     assert!(e.ok(&[&setup[..], &["--main", "src/App.sln"]].concat()).contains("dotnet build \"src/App.sln\""));
     assert!(e.err(&[&setup[..], &["--main", "Other.sln"]].concat()).contains("not a solution"));
     let out = e.ok(&[&setup[..], &["--quota-gb", "2"]].concat());
-    assert!(out.contains("more than the 2 GB quota"), "{out}");
+    assert!(out.contains("more than the 2 GB limit"), "{out}");
 }
 
 #[test]

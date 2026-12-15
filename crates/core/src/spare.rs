@@ -149,7 +149,7 @@ impl Engine {
         let r = self.find_repo(repo)?;
         self.root()?;
         let _busy = self.claim(format!("bench:{}", r.id)).context("a benchmark is already running")?;
-        let g = self.pick_golden(&r, &crate::git::branch_tip(&r.path, &r.main_branch)?)?.context("this repo has no golden yet")?;
+        let g = self.pick_golden(&r, &crate::git::branch_tip(&r.path, &r.main_branch)?)?.context("this repo has no base checkout yet")?;
         let exclude = self.settings(&r, &g.path)?.exclude;
         let total = cow::walk_files(&g.path).len().max(1);
         let mut out = vec![];
@@ -161,7 +161,7 @@ impl Engine {
                 cow::remove_tree(&tmp)?;
                 let st = {
                     let _read = self.golden_lock.read().unwrap();
-                    ensure!(g.path.exists(), "the golden was just replaced; try again");
+                    ensure!(g.path.exists(), "the base checkout was just replaced; try again");
                     cow::clone_sample(&g.path, &tmp, self.backend()?, &exclude, files)
                 };
                 cow::remove_tree(&tmp)?;

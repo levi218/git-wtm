@@ -321,7 +321,7 @@ fn quota_evicts_the_least_recently_used() {
     e.ok(&["pin", "a"]);
     e.ok(&["repo", "quota", "app", "0.035"]); // 35.8 MB: room for three with their file tails
     e.hours_later(4.0);
-    assert!(e.ok(&["gc", "--dry-run"]).contains("over its 0.035 GB quota"));
+    assert!(e.ok(&["gc", "--dry-run"]).contains("over its 0.035 GB worktree space limit"));
     e.ok(&["gc"]);
     assert_eq!(e.names(), ["a", "c", "d"], "a is older but pinned, so b goes");
     assert!(e.err(&["repo", "quota", "app", "0"]).contains("more than 0"));
@@ -530,7 +530,7 @@ fn an_unclean_golden_is_never_cloned() {
     assert!(!w.join("stray.txt").exists());
     e.ok(&["remove", "early"]);
     let msg = e.err(&["create", "x"]);
-    assert!(msg.contains("stray.txt") && msg.contains("wtm golden refresh"), "{msg}");
+    assert!(msg.contains("stray.txt") && msg.contains("wtm base refresh"), "{msg}");
     e.check_consistent();
     let old = golden();
     e.ok(&["golden", "refresh", "app"]);
