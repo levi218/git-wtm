@@ -98,6 +98,26 @@ pub fn eol_settings(dir: &Path) -> String {
         .map(|k| format!("{k}={}\n", run(dir, &["config", "--get", k]).unwrap_or_default().to_lowercase())).collect()
 }
 
+/// Tracked files whose line endings differ from what a checkout would write now. Git calls them
+/// unchanged, but they were written under other settings.
+pub fn stale_eol(dir: &Path) -> Result<Vec<String>> {
+    let get = |k: &str| run(dir, &["config", "--get", k]).unwrap_or_default().to_lowercase();
+    let (auto, native) = (get("core.autocrlf") == "true", get("core.eol") == "crlf");
+    let out = raw(dir, &["ls-files", "--eol", "-z"])?;
+    Ok(out.split(|b| *b == 0).filter_map(|l| {
+        let l = std::str::from_utf8(l).ok()?;
+        let (info, file) = l.split_once('\t')?;
+        let (eol, attr) = info.split_once("attr/")?;
+        let mut eol = eol.split_whitespace();
+        if eol.next() != Some("i/lf") || attr.contains("-text") {
+            return None;
+        }
+        let crlf = attr.contains("eol=crlf") || !attr.contains("eol=lf") && (auto || native && attr.contains("text"));
+        let has = eol.next()?;
+        (has == if crlf { "w/lf" } else { "w/crlf" }).then(|| file.to_string())
+    }).collect())
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GitWorktree {
     pub path: PathBuf,

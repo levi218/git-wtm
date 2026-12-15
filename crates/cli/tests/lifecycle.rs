@@ -171,7 +171,7 @@ fn a_golden_takes_over_the_checkouts_build_output() {
     assert_eq!(std::fs::read_to_string(w.join(".env")).unwrap(), "KEY=1");
     assert_eq!(std::fs::read_to_string(w.join("src/m0/f0.txt")).unwrap(), "file 0\n".repeat(200));
     assert_eq!(std::fs::read_to_string(w.join("src/m1/f1.txt")).unwrap(), "file 1\n".repeat(200));
-    assert!(w.join("src/m2/f2.txt").exists() && !w.join("untracked.txt").exists() && !w.join("trees").exists());
+    assert!(w.join("src/m2/f2.txt").exists() && !w.join("untracked.txt").exists() && !w.join("trees/other").exists());
     assert_eq!(git(&w, &["status", "--porcelain"]), "");
     // Same times as in the checkout, for sources and output: an incremental build sees nothing new.
     for f in ["src/m3/f3.txt", "bin/out.bin"] {
@@ -179,6 +179,7 @@ fn a_golden_takes_over_the_checkouts_build_output() {
     }
     assert_eq!(std::fs::read_to_string(e.repo.join("src/m0/f0.txt")).unwrap(), "not committed", "the checkout is left alone");
     assert!(e.repo.join("trees/other/seed.bin").exists());
+    git(&e.repo, &["worktree", "remove", "trees/other"]);
 
     // Newer output in the checkout gets into the golden on a refresh, also at the same commit.
     write(e.repo.join("bin/out.bin"), "newer");
@@ -535,18 +536,23 @@ fn an_unclean_golden_is_never_cloned() {
     // A build that leaves files git doesn't ignore.
     write(e.repo.join("build.cmd"), "@echo x> not-ignored.txt\r\n");
     git(&e.repo, &["commit", "-qam", "messy build"]);
-    assert!(e.err(&["golden", "refresh", "app"]).contains("not-ignored.txt"));
+    assert!(e.ok(&["golden", "refresh", "app"]).contains("not-ignored.txt"));
+    assert!(!golden().join("not-ignored.txt").exists(), "it doesn't get into worktrees");
     e.check_consistent();
 }
 
 #[test]
 fn line_endings_follow_the_repo_settings() {
     let e = Env::new("eol");
+    write(e.repo.join(".gitattributes"), "src/m5/* eol=lf\n");
+    git(&e.repo, &["add", "."]);
+    git(&e.repo, &["commit", "-qm", "attributes"]);
     git(&e.repo, &["config", "core.autocrlf", "true"]);
     assert!(e.err(&["create", "x"]).contains("line-ending"));
     e.ok(&["golden", "refresh", "app"]);
     let w = e.create(&["x"]);
     assert!(std::fs::read_to_string(w.join("src/m0/f0.txt")).unwrap().contains("\r\n"));
+    assert!(!std::fs::read_to_string(w.join("src/m5/f5.txt")).unwrap().contains('\r'));
     assert_eq!(git(&w, &["status", "--porcelain"]), "");
     // Also when git really reads every file.
     git(&w, &["rm", "-rq", "--cached", "src"]);

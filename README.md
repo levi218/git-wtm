@@ -1,14 +1,14 @@
 # wtm: ready-built git worktrees for coding agents
 
-wtm keeps one fully built checkout per long-lived branch (a *golden*) on a Windows Dev Drive. Each
-new worktree is a block clone of it: unchanged files share their disk space, and the build output
-is already there. A background process removes old worktrees within a disk quota.
+wtm keeps one checkout per long-lived branch (a *golden*) on a Windows Dev Drive, with the build output
+your main checkout has. Each new worktree is a block clone of it: unchanged files share their disk
+space, and the build output is already there. A background process removes old worktrees within a disk quota.
 
 This is the MVP: Windows 11 and Claude Code.
 
 ## Start
 
-1. Put `wtm.exe` and `wtm-tray.exe` in one folder that stays where it is, for example `C:\Tools\wtm`.
+1. Download `wtm-0.1.0-win-x64.zip` from the [latest release](https://github.com/levi218/git-wtm/releases/latest) and unpack it to a folder that stays where it is, for example `C:\Tools` (giving `C:\Tools\wtm`).
 2. Start `wtm-tray.exe` and choose **Add repo**. The wizard inspects the repo, shows every command it
    would run, and changes nothing until you press **Start**. Creating a Dev Drive asks for admin
    rights once. Your original folder isn't changed.
@@ -26,7 +26,7 @@ The programs aren't signed, so Windows may warn about them.
 | `wtm pin` / `wtm unpin` | never / again remove a worktree automatically |
 | `wtm gc --dry-run` | show what housekeeping would remove, and why |
 | `wtm trash list`, `wtm trash restore <id>` | get uncommitted work back |
-| `wtm golden refresh <repo>` | rebuild a golden at the newest commit |
+| `wtm golden refresh <repo>` | bring a golden to the newest commit, with the build output of your main checkout |
 | `wtm drive status`, `wtm drive compact` | size of the Dev Drive's file; give unused space back |
 | `wtm install claude`, `wtm uninstall claude` | the hooks in `~/.claude/settings.json` |
 
@@ -47,6 +47,18 @@ counted. Change it in the repo's settings or with `wtm repo quota <repo> <GB>`.
 
 The archive holds what git can't give back: changes to tracked files, new files and commits on no branch.
 Files git ignores, such as build output or a local `.env`, are deleted with the worktree.
+
+## Build output
+
+wtm builds nothing by itself. A golden starts as a clone of your main checkout: the committed files plus
+everything git ignores, such as `bin`, `obj`, `node_modules` or a local `.env`. Uncommitted changes and
+untracked files stay out. So build what you use in the main checkout, and new worktrees have it.
+
+For .NET you can pick a main solution or project, in the wizard or with `wtm setup --main src/App.sln`.
+MSBuild compiles again whenever a project's folder changes; wtm avoids that only for what it builds
+itself. In a test with 24 projects, the first build in a new worktree took 12 s instead of 40 s, and
+creating the worktree 14 s instead of 2.4 s. If the build fails, the golden is used anyway.
+The repo's settings take any other build commands.
 
 ## The Dev Drive's file
 

@@ -448,6 +448,9 @@ impl Engine {
         // edits (skip-worktree). Files that are the same keep their time, so nothing recompiles.
         git::run(&g.path, &["read-tree", &g.commit])?;
         git::ok(&g.path, &["update-index", "-q", "--refresh"]);
+        for f in git::stale_eol(&g.path)? {
+            std::fs::remove_file(g.path.join(f))?; // the reset writes it again
+        }
         git::run(&g.path, &["reset", "--quiet", "--hard"])?;
         git::run(&g.path, &["clean", "-ffdq"])?;
         Ok(())
