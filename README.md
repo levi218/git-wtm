@@ -35,7 +35,7 @@ built, in seconds, at little disk cost, and cleans up after it.
 3. Work in the copy on the Dev Drive from then on.
 
 wtm updates itself from GitHub releases. The programs aren't signed, so Windows may warn about them.
-More in [Installation and updates](https://github.com/levi218/git-wtm/wiki/Installation-and-updates).
+More in [Installation and updates](docs/Installation-and-updates.md).
 
 ## Usage
 
@@ -48,7 +48,7 @@ wtm remove fix-login          # archive uncommitted work, then delete it
 wtm archive restore <id>      # get archived work back
 ```
 
-Add `--json` for scripts. All commands: [Commands](https://github.com/levi218/git-wtm/wiki/Commands).
+Add `--json` for scripts. All commands: [Commands](docs/Commands.md).
 
 ## Safety
 
@@ -60,12 +60,12 @@ Add `--json` for scripts. All commands: [Commands](https://github.com/levi218/gi
 
 ## Documentation
 
-The [wiki](https://github.com/levi218/git-wtm/wiki) has the details:
+The [docs](docs/) have the details:
 
-- [Cleanup rules](https://github.com/levi218/git-wtm/wiki/Cleanup-rules): what is removed and when, space limits, the archive
-- [Build output](https://github.com/levi218/git-wtm/wiki/Build-output): what a base checkout carries, .NET tips
-- [Dev Drive](https://github.com/levi218/git-wtm/wiki/Dev-Drive): shrinking and growing the drive
-- [Virus scanners](https://github.com/levi218/git-wtm/wiki/Virus-scanners): when cloning is slow
+- [Cleanup rules](docs/Cleanup-rules.md): what is removed and when, space limits, the archive
+- [Build output](docs/Build-output.md): what a base checkout carries, .NET tips
+- [Dev Drive](docs/Dev-Drive.md): shrinking and growing the drive
+- [Virus scanners](docs/Virus-scanners.md): when cloning is slow
 
 ## Building from source
 
@@ -73,7 +73,7 @@ The [wiki](https://github.com/levi218/git-wtm/wiki) has the details:
 cargo build --release -p wtm -p wtm-tray
 ```
 
-Tests and their disk budget: [TESTING.md](TESTING.md). Releasing: [Releasing](https://github.com/levi218/git-wtm/wiki/Releasing).
+Tests and their disk budget: [TESTING.md](TESTING.md). Releasing: [Releasing](docs/Releasing.md).
 
 ## License
 
