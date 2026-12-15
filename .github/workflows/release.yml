@@ -57,7 +57,9 @@ jobs:
         run: |
           $name = "wtm-${{ steps.version.outputs.version }}-win-x64.zip"
           New-Item -ItemType Directory -Force out/wtm | Out-Null
-          Copy-Item target/release/wtm.exe, target/release/wtm-tray.exe, target/release/WebView2Loader.dll, LICENSE, README.md out/wtm/
+          Copy-Item target/release/wtm.exe, target/release/wtm-tray.exe, LICENSE, README.md out/wtm/
+          # The MSVC build links WebView2 statically; only a GNU build has a loader DLL to ship beside the exe.
+          if (Test-Path target/release/WebView2Loader.dll) { Copy-Item target/release/WebView2Loader.dll out/wtm/ }
           # tar.exe (bsdtar) writes the zip with forward slashes, which is also what unpacks it during updates.
           Push-Location out
           & "$env:SystemRoot\System32\tar.exe" -a -cf $name wtm
