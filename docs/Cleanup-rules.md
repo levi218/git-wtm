@@ -25,13 +25,19 @@ still in use:
 - it has commits that are on no remote branch and not in the main branch, or
 - its pull request is open or a draft.
 
-With none of these it says **Safe to delete** (**Merged, safe to delete** once its branch or PR is merged).
-Hover over a status to see everything that applies. git is asked every two minutes in the background;
+Each shows as an icon; hover over one to see what it means. With none of them a green check says **Safe to delete**
+(**Merged, safe to delete** once its branch or PR is merged). The PR icon opens the pull request. git is asked every two minutes in the background;
 `wtm status --measure` asks right away.
 
-Pull requests come from the [GitHub CLI](https://cli.github.com/): if `gh` is installed and signed in, wtm runs
-`gh pr list` for each repo at most every five minutes and matches PRs to worktrees by branch. Without it the
-column shows the rest. `wtm --json status` has all of this under each worktree's `health`.
+Pull requests come from the command-line tool of where the repo's `origin` points, matched to worktrees by branch.
+wtm asks at most every five minutes per repo; without the tool, or signed out, the column shows the rest.
+
+- **GitHub**: the [GitHub CLI](https://cli.github.com/), `gh pr list`. Sign in with `gh auth login`.
+- **Azure DevOps** (`dev.azure.com` or `*.visualstudio.com`, HTTPS or SSH): the [Azure CLI](https://learn.microsoft.com/cli/azure/)
+  with its `azure-devops` extension, `az repos pr list`. Set it up with `az extension add --name azure-devops` and `az login`.
+  The organization, project and repo are taken from the remote's URL.
+
+`wtm --json status` has all of this under each worktree's `health`.
 
 ## Space limits
 

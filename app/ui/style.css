@@ -137,12 +137,13 @@ td.name { overflow-wrap: anywhere; min-width: 130px; }
 td.acts { text-align: right; padding-top: 3px; padding-bottom: 3px; white-space: nowrap; padding-right: 0; }
 td.acts button.icon { margin-left: 2px; }
 td.st-cell { width: 24px; }
-td.health { font-size: 12.5px; min-width: 90px; }
+td.health { white-space: nowrap; padding-top: 6px; }
+td.health .hs { display: inline-flex; padding: 2px; margin-right: 2px; border-radius: 6px; vertical-align: middle; }
+td.health .hs .ic { width: 17px; height: 17px; }
+td.health .busy { color: var(--warn); }
 td.health .safe { color: var(--good); }
-td.health .safe .ic { width: 14px; height: 14px; vertical-align: -2px; margin-right: 4px; }
-td.health button.pr { white-space: nowrap; }
-td.health .in-use { color: var(--warn); }
-td.health button.pr { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+td.health .quiet { color: var(--quiet); }
+td.health button.pr { padding: 2px; color: var(--accent); }
 td.health button.pr.merged, td.health button.pr.closed { color: var(--quiet); }
 .pinned { display: inline-flex; margin-left: 6px; color: var(--accent); vertical-align: -2px; }
 .pinned .ic { width: 14px; height: 14px; display: block; }

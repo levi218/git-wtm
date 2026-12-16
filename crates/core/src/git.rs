@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The folders in a PATH value, in order. Quotes around an entry are dropped.
-fn split_path(s: &str) -> Vec<PathBuf> {
+pub(crate) fn split_path(s: &str) -> Vec<PathBuf> {
     s.split(';').map(|d| d.trim().trim_matches('"')).filter(|d| !d.is_empty()).map(PathBuf::from).collect()
 }
 
@@ -25,7 +25,7 @@ fn wrappers(dirs: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// A user's or the machine's PATH as Windows has it saved, with `%VARIABLES%` expanded.
-fn saved_path(machine: bool) -> Option<String> {
+pub(crate) fn saved_path(machine: bool) -> Option<String> {
     use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::*;
     let (root, key) = if machine {

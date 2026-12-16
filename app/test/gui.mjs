@@ -161,10 +161,13 @@ try {
     wtm('status'); await js(`call('measure').then(refresh)`);
   });
   await step('status tells what keeps a worktree', async () => {
-    await until('status column', `${row('faster-search')}.querySelector('td.health').innerText.includes('Merged, safe to delete')`);
-    const cell = n => js(`${row(n)}.querySelector('td.health').innerText`);
-    assert.match(await cell('fix-login'), /Uncommitted changes \+1\s+PR #7 draft/);
-    assert.match(await cell('faster-search'), /PR #5 merged/);
+    const marks = n => js(`[...${row(n)}.querySelectorAll('td.health [aria-label]')].map(e => e.getAttribute('aria-label'))`);
+    await until('status column', `!!${row('faster-search')}.querySelector('td.health [aria-label="Merged, safe to delete"]')`);
+    assert.deepEqual(await marks('fix-login'), ['Uncommitted changes', 'PR #7, draft']);
+    assert.deepEqual(await marks('faster-search'), ['Merged, safe to delete', 'PR #5, merged']);
+    const p = await js(`(() => { const r = ${row('fix-login')}.querySelector('td.health [aria-label="Uncommitted changes"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }); await sleep(600); await shot('07k-status-tip');
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
     const h = status().repos[0].worktrees.find(w => w.name === 'fix-login').health;
     assert.deepEqual(h.blockers, ['it has uncommitted changes', 'PR #7 is a draft']);
   });

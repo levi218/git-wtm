@@ -51,6 +51,11 @@ const ICONS = {
   activity: ['M3 12h4l3-8 4 16 3-8h4'],
   cog: ['M19.03 10.43L21.72 10.73L21.72 13.27L19.03 13.57L18.08 15.86L19.77 17.97L17.97 19.77L15.86 18.08L13.57 19.03L13.27 21.72L10.73 21.72L10.43 19.03L8.14 18.08L6.03 19.77L4.23 17.97L5.92 15.86L4.97 13.57L2.28 13.27L2.28 10.73L4.97 10.43L5.92 8.14L4.23 6.03L6.03 4.23L8.14 5.92L10.43 4.97L10.73 2.28L13.27 2.28L13.57 4.97L15.86 5.92L17.97 4.23L19.77 6.03L18.08 8.14z', 'M12 15a3 3 0 1 0 0-6a3 3 0 0 0 0 6z'],
   x: ['M6 6l12 12', 'M18 6L6 18'],
+  session: ['M4 5h16v11H9l-5 4z', 'M8 10.5h.01', 'M12 10.5h.01', 'M16 10.5h.01'],
+  play: ['M8 5v14l11-7z'],
+  edit: ['M4 20l1-4L16 5l3 3L8 19z', 'M14 7l3 3'],
+  push: ['M12 16V5', 'M7 10l5-5 5 5', 'M5 19h14'],
+  pr: ['M6 3a2 2 0 1 0 0 4a2 2 0 1 0 0-4z', 'M6 7v10', 'M6 17a2 2 0 1 0 0 4a2 2 0 1 0 0-4z', 'M18 17a2 2 0 1 0 0 4a2 2 0 1 0 0-4z', 'M18 17V10a3 3 0 0 0-3-3h-4', 'M13 5l-2 2 2 2'],
 };
 const SVG = 'http://www.w3.org/2000/svg';
 function icon(name, cls) {
@@ -241,8 +246,8 @@ function repoPage() {
         h('th', { class: 'num' }, 'Own size ', explain('What deleting it would free: the files it doesnâ€™t share with the base checkout.', 'tip-below')),
         h('th', { class: 'num opt' }, 'Shared ', explain('Files it shares with the base checkout. They take no extra space.', 'tip-below')),
         h('th', { class: 'num' }, 'Last used'),
-        h('th', null, 'Status ', explain('Whether it is still in use: an agent session that hasn’t ended, a program running in it, uncommitted changes, commits that aren’t pushed or an open pull request. '
-          + `Safe to delete means none of these. Deleting archives uncommitted work and keeps branches with commits either way. Pull requests are looked up with the GitHub CLI (gh), if it is signed in.`, 'tip-below tip-end')),
+        h('th', null, 'Status ', explain('Whether it is still in use: an agent session that hasnâ€™t ended, a program running in it, uncommitted changes, commits that arenâ€™t pushed or an open pull request. '
+          + `Safe to delete means none of these. Deleting archives uncommitted work and keeps branches with commits either way. Pull requests are looked up with the GitHub CLI (gh) or, for Azure DevOps, the Azure CLI (az), if it is signed in.`, 'tip-below tip-end')),
         h('th', null, h('span', { class: 'sr' }, 'Actions')))),
       h('tbody', null, r.worktrees.map(w => row(w))))
       : h('p', { class: 'empty' }, 'No worktrees. Claude Code makes one with claude --worktree, or use New worktree.'),
@@ -275,27 +280,25 @@ function row(w) {
 
 const PR_STATE = { open: 'open', draft: 'draft', merged: 'merged', closed: 'closed' };
 
-/** Whether a worktree is still in use or can go, and its pull request. */
+/** Whether a worktree is still in use or can go, and its pull request: one icon each, explained on hover. */
 function health(w) {
   const x = w.health;
   if (!x || w.state !== 'active') return h('td', { class: 'health' });
-  const pr = x.pr && h('button', { type: 'button', class: 'pr ' + x.pr.state, onclick: act(() => invoke('open_pr', { id: w.id })), 'data-tip': 'Open it on GitHub' },
-    `PR #${x.pr.number} ${PR_STATE[x.pr.state] || x.pr.state}`);
-  let main;
-  if (!x.blockers.length) {
-    main = x.checked == null ? h('span', { class: 'quiet' }, 'Checking…')
-      : h('span', { class: 'safe' }, icon('ok'), x.merged ? 'Merged, safe to delete' : 'Safe to delete');
-  } else {
-    const first = x.session_open ? (w.creator === 'claude' ? 'Claude session open' : 'Session open')
-      : x.running.length ? 'Program running'
-      : x.dirty ? 'Uncommitted changes'
-      : x.unpushed ? plural(x.unpushed, 'unpushed commit')
-      : 'In review';
-    const text = 'Still in use: ' + x.blockers.join('; ') + '.';
-    main = h('span', { class: 'in-use', tabindex: '0', role: 'note', 'aria-label': text, 'data-tip': text },
-      first, x.blockers.length > 1 && h('span', { class: 'quiet' }, ` +${x.blockers.length - 1}`));
+  const mark = (name, cls, tip) => h('span', { class: 'hs ' + cls, role: 'img', tabindex: '0', 'aria-label': tip, 'data-tip': tip }, icon(name));
+  const agent = ({ claude: 'Claude', codex: 'Codex' }[w.creator] || 'Agent') + ' session';
+  const marks = [
+    x.session_open && mark('session', 'busy', `${agent} still open`),
+    x.running.length > 0 && mark('play', 'busy', `Running in it: ${x.running.join(', ')}`),
+    x.dirty && mark('edit', 'busy', 'Uncommitted changes'),
+    x.unpushed > 0 && mark('push', 'busy', `${plural(x.unpushed, 'commit')} not pushed`),
+  ].filter(Boolean);
+  if (!marks.length && !(x.pr && ['open', 'draft'].includes(x.pr.state))) {
+    marks.push(x.checked == null ? mark('waiting', 'quiet', 'Not checked yet')
+      : mark('ok', 'safe', x.merged ? 'Merged, safe to delete' : 'Safe to delete: nothing in it is in use or unsaved'));
   }
-  return h('td', { class: 'health' }, main, pr && h('div', null, pr));
+  const pr = x.pr && h('button', { type: 'button', class: 'icon hs pr ' + x.pr.state, onclick: act(() => invoke('open_pr', { id: w.id })),
+    'aria-label': `PR #${x.pr.number}, ${PR_STATE[x.pr.state] || x.pr.state}`, 'data-tip': `PR #${x.pr.number} is ${PR_STATE[x.pr.state] || x.pr.state}. Open it on GitHub` }, icon('pr'));
+  return h('td', { class: 'health' }, marks, pr);
 }
 
 /** Worktrees git has for the repo that wtm didn't make. */

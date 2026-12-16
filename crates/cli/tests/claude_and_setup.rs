@@ -107,6 +107,30 @@ fn status_tells_what_keeps_a_worktree() {
     assert_eq!(blockers(&health("agent")), Vec::<String>::new());
 }
 
+/// A repo on Azure DevOps gets its pull requests from `az repos pr list`.
+#[test]
+fn azure_devops_pull_requests_come_from_az() {
+    let e = Env::new("health-az");
+    git(&e.repo, &["remote", "add", "origin", "https://acme@dev.azure.com/acme/Shop%20App/_git/app"]);
+    e.create(&["feature", "--branch", "feature"]);
+    e.create(&["old", "--branch", "old"]);
+    // As `az repos pr list --output json` gives them; the stand-in also notes its arguments.
+    write(e.home.join("az.cmd"), concat!("@echo %*> \"%~dp0az-args.txt\"\r\n",
+        "@echo [{\"pullRequestId\":42,\"status\":\"active\",\"isDraft\":false,\"sourceRefName\":\"refs/heads/feature\"},",
+        "{\"pullRequestId\":40,\"status\":\"abandoned\",\"isDraft\":false,\"sourceRefName\":\"refs/heads/feature\"},",
+        "{\"pullRequestId\":17,\"status\":\"completed\",\"isDraft\":false,\"sourceRefName\":\"refs/heads/old\"}]\r\n"));
+    // GitHub must not be asked about an Azure DevOps repo.
+    write(e.home.join("gh.cmd"), "@echo asked> \"%~dp0gh-asked.txt\"\r\n@echo []\r\n");
+    let s = e.json(&["status", "--measure"]);
+    let pr = |name: &str| s["repos"][0]["worktrees"].as_array().unwrap().iter().find(|w| w["name"] == name).unwrap()["health"]["pr"].clone();
+    assert_eq!(pr("feature"), json!({ "number": 42, "state": "open", "url": "https://dev.azure.com/acme/Shop%20App/_git/app/pullrequest/42" }));
+    assert_eq!(pr("old")["state"], "merged");
+    let args = std::fs::read_to_string(e.home.join("az-args.txt")).unwrap();
+    assert!(args.contains("repos pr list --organization https://dev.azure.com/acme --project \"Shop App\" --repository app --status all"), "{args}");
+    assert!(!e.home.join("gh-asked.txt").exists());
+    assert!(e.ok(&["status"]).contains("PR #42 open (https://dev.azure.com/acme/Shop%20App/_git/app/pullrequest/42)"));
+}
+
 #[test]
 fn a_resumed_session_keeps_its_worktree() {
     let e = Env::new("resumed");
