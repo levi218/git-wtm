@@ -31,7 +31,7 @@ built, in seconds, at little disk cost, and cleans up after it.
   merged or that sat idle, keeping uncommitted work in an archive for 14 days, and keeps each repo
   within a space limit.
 - **Claude Code integration.** Hooks make `claude --worktree <name>` get its worktree from wtm.
-- **Codex.** `wtm codex <name>` starts the Codex CLI in a ready-built worktree; in the Codex app, `wtm codex --setup` as the setup script fills each new worktree from a base checkout.
+- **Codex.** `wtm install codex` tells Codex, in the app and the CLI, to make its worktrees with wtm; `wtm codex <name>` starts the Codex CLI in one.
 
 ## Requirements
 

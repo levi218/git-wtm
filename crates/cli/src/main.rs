@@ -90,15 +90,14 @@ enum Cmd {
         base: Option<String>,
         #[arg(long)]
         branch: Option<String>,
+        /// For an agent that makes its own worktree (wtm install codex tells Codex to): recorded as
+        /// its, on branch <agent>/<name> by default, and the same worktree again if it exists
+        #[arg(long, value_parser = ["codex"])]
+        agent: Option<String>,
     },
-    /// Start Codex in a worktree of its own: made now, or reused if it exists.
-    /// With --setup, fill a worktree the Codex app just made (its local environment's setup script)
+    /// Start the Codex CLI in a worktree of its own: made now, or reused if it exists
     Codex {
-        #[arg(required_unless_present = "setup")]
-        name: Option<String>,
-        /// Run as the Codex app's setup script: fill this worktree (default: the current folder) from a base checkout
-        #[arg(long, value_name = "WORKTREE", num_args = 0..=1, default_missing_value = ".", conflicts_with_all = ["name", "repo", "base", "branch", "args"])]
-        setup: Option<PathBuf>,
+        name: String,
         #[arg(long)]
         repo: Option<String>,
         #[arg(long)]
@@ -163,9 +162,9 @@ enum Cmd {
     },
     /// Show the settings, or change one: wtm config idle_hours 24
     Config { key: Option<String>, value: Option<String> },
-    /// Add the Claude Code hooks
-    Install { #[arg(value_parser = ["claude"])] what: String },
-    Uninstall { #[arg(value_parser = ["claude"])] what: String },
+    /// Add the Claude Code hooks, or the instructions that have Codex make its worktrees with wtm
+    Install { #[arg(value_parser = ["claude", "codex"])] what: String },
+    Uninstall { #[arg(value_parser = ["claude", "codex"])] what: String },
     /// Install the newest release from GitHub
     Update {
         /// Only say whether there is one
@@ -389,17 +388,14 @@ fn run(cli: Cli) -> Result<()> {
             } }
         }
         Cmd::Base(BaseCmd::Remove { repo, branch }) => call::<Value>(&Request::GoldenRemove { repo: repo_key(Some(repo))?, branch }).map(|_| ())?,
-        Cmd::Create { name, repo, base, branch } => {
-            let w: Worktree = call(&Request::Create(CreateReq { repo: repo_key(repo)?, name, base, branch, creator: "manual".into(), ..Default::default() }))?;
+        Cmd::Create { name, repo, base, branch, agent } => {
+            let branch = match &agent { Some(_) => Some(branch.unwrap_or_else(|| wtm_core::codex::branch(&name))), None => branch };
+            let w: Worktree = call(&Request::Create(CreateReq {
+                repo: repo_key(repo)?, name, base, branch, reuse: agent.is_some(), creator: agent.unwrap_or_else(|| "manual".into()), ..Default::default()
+            }))?;
             if js { show(json!(w)) } else { println!("{}", w.path.display()) }
         }
-        Cmd::Codex { setup: Some(p), .. } => {
-            let p = cow::clean(&std::path::absolute(&p)?);
-            let w: Worktree = call(&Request::AdoptCodex { path: p })?;
-            if js { show(json!(w)) } else { println!("wtm: {} is a ready-built worktree now; the Codex app still owns it", w.path.display()) }
-        }
-        Cmd::Codex { name, repo, base, branch, args, .. } => {
-            let name = name.context("give the worktree a name")?;
+        Cmd::Codex { name, repo, base, branch, args } => {
             // Before the worktree, so a missing Codex doesn't leave one behind.
             let exe = wtm_core::codex::exe()?;
             let session = format!("codex-{}", std::process::id());
@@ -567,6 +563,13 @@ fn run(cli: Cli) -> Result<()> {
             if js { show(json!({ "current": update::current(), "installed": r })) } else {
                 println!("Updated to wtm {}. The daemon restarts once it is idle; start wtm-tray again to use its new version.", r.version);
             }
+        }
+        Cmd::Install { what } if what == "codex" => {
+            let c: Config = call(&Request::GetConfig)?;
+            for line in wtm_core::codex::install(&ipc::wtm_exe()?, &c.root)? { println!("{line}") }
+        }
+        Cmd::Uninstall { what } if what == "codex" => {
+            for line in wtm_core::codex::uninstall()? { println!("{line}") }
         }
         Cmd::Install { .. } => {
             hooks::install(&ipc::wtm_exe()?)?;

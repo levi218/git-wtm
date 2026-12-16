@@ -116,6 +116,7 @@ impl Env {
             .env("WTM_CLAUDE_SETTINGS", self.home.join("claude-settings.json"))
             // A test that starts Codex writes this script.
             .env("WTM_CODEX", self.home.join("codex.cmd"))
+            .env("WTM_CODEX_HOME", self.home.join("codex-home"))
             .env_remove("WTM_FAILPOINT");
         if let Some(f) = &self.fail {
             c.env("WTM_FAILPOINT", f);

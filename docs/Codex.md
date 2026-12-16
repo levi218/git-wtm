@@ -25,31 +25,37 @@ wtm codex fix-login --branch my-branch   # check out a branch of your own instea
 wtm looks for `codex.exe`, `codex.cmd` or `codex.bat` on PATH (npm installs `codex.cmd`), and in
 `%APPDATA%\npm`. Set `WTM_CODEX` to the full path of the program to use another one.
 
-## The Codex app
+## The Codex app, and Codex in general
 
-The Codex app always makes a new task's worktree itself; there is no way to hand that to another
-program. It does run a **setup script** in each new worktree, and that is where wtm comes in: the script
-turns the app's worktree into a ready-built one.
+In the Codex app's **Worktree** mode the app makes the worktree itself, with a full checkout, and
+offers no way to hand that to another program. So instead, Codex is told to get its worktree from wtm:
 
-Once per project:
+```powershell
+wtm install codex
+```
 
-1. In the Codex app, open **Settings > Worktrees** and set **Worktree root** to a folder on the Dev Drive,
-   for example `W:\codex`. The app's worktrees can only share space with a base checkout on the same drive.
-2. In the app's settings, open the project's local environment and make its setup script, or its
-   Windows setup script, `wtm codex --setup`. Use the full path, such as `C:\Tools\wtm\wtm.exe codex --setup`,
-   if wtm isn't on PATH. You can check the generated file in `.codex` into the repo.
+This adds a short section to Codex's global instructions, `AGENTS.md` in `%USERPROFILE%\.codex`
+(or `CODEX_HOME`; `AGENTS.override.md` if you use one). It tells Codex: before changing files in a
+repo, run `wtm create --agent codex <task-name>` there, and do the whole task in the path it prints.
+`create --agent codex` makes a ready-built worktree on branch `codex/<task-name>`, or gives the same one
+back when the task goes on. In a repo wtm doesn't manage the command fails, and Codex works as usual.
 
-Then, each time the app makes a worktree, `wtm codex --setup`:
+It also adds the wtm root to `sandbox_workspace_write.writable_roots` in Codex's `config.toml`, so Codex's
+sandbox may write in the worktrees. If your `config.toml` uses permission profiles (`default_permissions`),
+wtm leaves it alone and says so: give Codex write access to the wtm root in your profile instead.
 
-- puts aside what the app put in it that git doesn't have yet: changes it carried over from your checkout,
-  and files from `.worktreeinclude`;
-- replaces the rest with a block clone of the closest base checkout, build output included, and checks out
-  the commit the app chose;
-- puts the app's files back on top, and registers the worktree. The app shows it as made by **Codex app**.
+Then, in the Codex app, start tasks in **Local** mode, not Worktree mode: Codex starts in your checkout
+and moves to a wtm worktree by itself, so the app makes no checkout of its own. The CLI works the same
+way when it is started in the repo.
 
-The Codex app still owns these worktrees: it deletes them when you archive the task or it has too many.
-wtm counts their space but never removes them by itself; once the app has deleted one, wtm forgets it.
+These worktrees are made by **Codex** in the app's table, and the usual [cleanup rules](Cleanup-rules.md)
+apply: removed once merged, or after being idle too long, with uncommitted work archived first.
 
-Off the Dev Drive the script fails with a message that says to change the worktree root, and the
-worktree stays as the app made it. Worktrees the app made before you set this up are listed under
-**Not managed by Worktree Manager**, like any other full checkout.
+`wtm uninstall codex` takes out the instructions and the writable root again (only a root that wtm added).
+Running `wtm install codex` again brings the instructions up to date, for example after moving wtm.
+
+### Worktrees the Codex app makes itself
+
+Worktrees made in the app's Worktree mode (under `%USERPROFILE%\.codex\worktrees`, or the app's
+**Worktree root**) are full checkouts. wtm lists them under **Not managed by Worktree Manager** and never
+removes them by itself; the Codex app cleans them up.

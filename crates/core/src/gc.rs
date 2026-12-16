@@ -80,8 +80,7 @@ impl Engine {
             out.planned.push(Planned { id: w.id, repo: r.name.clone(), name: w.name.clone(), why });
         };
         let all: Vec<Worktree> = self.reg().worktrees()?.into_iter().filter(|w| w.state == "active" && w.path.exists()).collect();
-        // The Codex app removes its own worktrees; removing one under it would break its task.
-        let free_to_go = |w: &Worktree| !w.pinned && w.creator != crate::codex::APP_CREATOR && procs::inside(&dirs, &w.path).is_empty();
+        let free_to_go = |w: &Worktree| !w.pinned && procs::inside(&dirs, &w.path).is_empty();
         let mut keep: Vec<Worktree> = vec![];
         for mut w in all {
             let Some(r) = repo(&w.repo) else { continue };

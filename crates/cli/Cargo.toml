@@ -12,3 +12,4 @@ clap = { version = "4", features = ["derive"] }
 
 [dev-dependencies]
 wtm-core = { path = "../core" }
+toml = "0.8"

@@ -9,7 +9,8 @@ still work as `wtm base` and `wtm archive`.
 |---|---|
 | `wtm create <name>` | make a worktree and print its path |
 | `wtm codex <name> [-- <codex args>]` | make or reuse a worktree and start Codex in it (see [Codex](Codex.md)) |
-| `wtm codex --setup` | the Codex app's setup script: make the worktree it just created a ready-built one (see [Codex](Codex.md)) |
+| `wtm install codex` / `wtm uninstall codex` | tell Codex (app and CLI) to make its worktrees with wtm (see [Codex](Codex.md)) |
+| `wtm create --agent codex <name>` | what those instructions have Codex run: the worktree for a task, made or given back |
 | `wtm remove <name>` | stop what runs in it, keep uncommitted work in the archive, delete it |
 | `wtm pin <name>` / `wtm unpin <name>` | never / again remove a worktree automatically |
 | `wtm remove-stray <folder>` | delete a worktree git has but wtm didn't make; its changes go to the archive first |

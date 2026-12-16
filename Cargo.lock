@@ -4791,6 +4791,7 @@ dependencies = [
  "anyhow",
  "clap",
  "serde_json",
+ "toml 0.8.23",
  "wtm-core",
 ]
 
@@ -4808,6 +4809,7 @@ dependencies = [
  "tar",
  "tempfile",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
  "windows-sys 0.59.0",
 ]
 

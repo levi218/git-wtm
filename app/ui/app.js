@@ -248,7 +248,7 @@ function repoPage() {
   ];
 }
 
-const CREATORS = { claude: 'Claude', codex: 'Codex', 'codex-app': 'Codex app' };
+const CREATORS = { claude: 'Claude', codex: 'Codex' };
 
 /** Busy rows show a spinner and what is going on. */
 const doing = text => h('span', { class: 'doing quiet' }, icon('spinner'), text);

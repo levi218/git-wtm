@@ -93,54 +93,51 @@ fn codex_runs_in_a_worktree_of_its_own() {
     assert!(e.names().is_empty());
 }
 
-/// The Codex app makes its own worktree, then runs its setup script there: `wtm codex --setup`.
+/// `wtm install codex`: Codex is told to make its worktrees with wtm, and may write there.
 #[test]
-fn a_worktree_the_codex_app_made_is_filled_and_kept() {
-    let mut e = Env::new("codexapp");
-    // As the Codex app does it: a detached worktree under its worktree root, with what it carried over.
-    let p = e.dir.join("codex-home").join("worktrees").join("a1b2").join("app");
-    git(&e.repo, &["worktree", "add", "--quiet", "--detach", p.to_str().unwrap(), "HEAD"]);
-    write(p.join("src/m0/f0.txt"), "changed by the user before the task");
-    write(p.join("notes.txt"), "untracked");
-    write(p.join(".vs/settings.json"), "from .worktreeinclude");
-    let head = git(&p, &["rev-parse", "HEAD"]);
-    assert!(!p.join("bin/out.bin").exists());
+fn codex_is_told_to_use_wtm() {
+    let e = Env::new("codex-install");
+    let ch = e.home.join("codex-home");
+    write(ch.join("AGENTS.md"), "# Mine\n\nAlways run the tests.\n");
+    write(ch.join("config.toml"), "# my settings\nmodel = \"gpt-5\"\n\n[sandbox_workspace_write]\nwritable_roots = [\"C:\\\\scratch\"]\n");
+    e.ok(&["install", "codex"]);
+    e.ok(&["install", "codex"]);
+    let a = std::fs::read_to_string(ch.join("AGENTS.md")).unwrap();
+    assert!(a.starts_with("# Mine\n\nAlways run the tests.\n\n<!-- wtm:begin"), "{a}");
+    assert_eq!(a.matches("wtm:begin").count(), 1, "installing twice adds it once");
+    assert!(a.contains(&format!("& '{}' create --agent codex <task-name>", env!("CARGO_BIN_EXE_wtm"))), "{a}");
+    let c: toml::Value = toml::from_str(&std::fs::read_to_string(ch.join("config.toml")).unwrap()).unwrap();
+    assert_eq!(c["model"].as_str(), Some("gpt-5"));
+    let roots: Vec<&str> = c["sandbox_workspace_write"]["writable_roots"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(roots, ["C:\\scratch", e.root.to_str().unwrap()]);
 
-    e.cwd = Some(p.clone());
-    let w = e.json(&["codex", "--setup"]);
-    assert_eq!((w["creator"].clone(), w["name"].clone()), (json!("codex-app"), json!("codex-a1b2-app")));
-    assert!(p.join("bin/out.bin").exists(), "the build output came from the base checkout");
-    assert_eq!(std::fs::read_to_string(p.join("src/m0/f0.txt")).unwrap(), "changed by the user before the task");
-    assert_eq!(std::fs::read_to_string(p.join(".vs/settings.json")).unwrap(), "from .worktreeinclude");
-    assert_eq!(git(&p, &["rev-parse", "HEAD"]), head);
-    assert_eq!(git(&p, &["status", "--porcelain"]), "M src/m0/f0.txt\n?? notes.txt", "only what the app carried over differs");
-    assert_eq!(git(&e.repo, &["stash", "list"]), "", "nothing is left in the stash");
-    assert_eq!(e.json(&["codex", "--setup"])["id"], w["id"], "running it again changes nothing");
-    e.cwd = None;
+    // What the instructions have Codex run, from the repo it was started in.
+    let w = e.create(&["--agent", "codex", "fix-it"]);
+    assert_eq!(git(&w, &["branch", "--show-current"]), "codex/fix-it");
+    assert_eq!(e.create(&["--agent", "codex", "fix-it"]), w, "the same name gives the same worktree back");
+    assert_eq!(e.worktrees()[0]["creator"], "codex");
+    assert!(e.err(&["create", "fix-it"]).contains("already exists"), "without --agent it is still an error");
 
-    let s = e.json(&["status", "--measure"]);
-    let r = &s["repos"][0];
-    assert_eq!(r["strays"], json!([]), "it is managed, not a stray");
-    let x = r["worktrees"].as_array().unwrap().iter().find(|x| x["id"] == w["id"]).unwrap();
-    assert!(x["shared"].as_u64().unwrap() > x["exclusive"].as_u64().unwrap(), "it shares its files with the base checkout");
+    e.ok(&["uninstall", "codex"]);
+    assert_eq!(std::fs::read_to_string(ch.join("AGENTS.md")).unwrap(), "# Mine\n\nAlways run the tests.\n");
+    let c = std::fs::read_to_string(ch.join("config.toml")).unwrap();
+    assert!(c.starts_with("# my settings\n") && c.contains("C:\\\\scratch") && !c.contains(e.root.to_str().unwrap()), "{c}");
 
-    e.hours_later(100.0);
-    e.ok(&["gc"]);
-    assert!(p.exists(), "the Codex app cleans up its own worktrees");
-    // Which it does with git.
-    git(&e.repo, &["worktree", "remove", "--force", p.to_str().unwrap()]);
-    e.ok(&["gc"]);
-    assert!(e.names().is_empty(), "wtm forgets it once the app removed it");
-    e.check_consistent();
+    // A non-empty AGENTS.override.md is the one Codex reads; a root that was there already stays.
+    write(ch.join("AGENTS.override.md"), "Override.\n");
+    std::fs::write(ch.join("config.toml"), format!("[sandbox_workspace_write]\nwritable_roots = ['{}']\n", e.root.display())).unwrap();
+    e.ok(&["install", "codex"]);
+    assert!(std::fs::read_to_string(ch.join("AGENTS.override.md")).unwrap().contains("wtm:begin"));
+    assert!(!std::fs::read_to_string(ch.join("AGENTS.md")).unwrap().contains("wtm:begin"));
+    e.ok(&["uninstall", "codex"]);
+    assert_eq!(std::fs::read_to_string(ch.join("AGENTS.override.md")).unwrap(), "Override.\n");
+    assert!(std::fs::read_to_string(ch.join("config.toml")).unwrap().contains(e.root.to_str().unwrap()), "only a root wtm added is taken out");
 
-    // Off the Dev Drive it can't be a clone, and the message says what to change.
-    let off = std::env::temp_dir().join(format!("wtm-codex-off-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&off);
-    git(&e.repo, &["worktree", "add", "--quiet", "--detach", off.to_str().unwrap(), "HEAD"]);
-    e.cwd = Some(off.clone());
-    assert!(e.err(&["codex", "--setup"]).contains("Worktree root"));
-    e.cwd = None;
-    git(&e.repo, &["worktree", "remove", "--force", off.to_str().unwrap()]);
+    // Permission profiles can't be combined with writable_roots, so wtm only says what to do.
+    std::fs::remove_file(ch.join("AGENTS.override.md")).unwrap();
+    std::fs::write(ch.join("config.toml"), "default_permissions = \"work\"\n").unwrap();
+    assert!(e.ok(&["install", "codex"]).contains("uses permission profiles"));
+    assert_eq!(std::fs::read_to_string(ch.join("config.toml")).unwrap(), "default_permissions = \"work\"\n");
 }
 
 #[test]

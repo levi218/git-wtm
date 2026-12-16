@@ -9,6 +9,7 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 toml = "0.8"
+toml_edit = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
 tar = { version = "0.4", default-features = false }
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
