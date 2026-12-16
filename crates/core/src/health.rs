@@ -68,7 +68,8 @@ pub(crate) struct Cache {
 const PR_EVERY: i64 = 300;
 
 fn checked(r: &Repo, w: &Worktree, dirs: &[(procs::Proc, std::path::PathBuf)], now: i64) -> Checked {
-    let mut running: Vec<String> = procs::inside(dirs, &w.path).into_iter().map(|p| p.name).collect();
+    // git that stays in a worktree is the fsmonitor daemon wtm turns on; removal stops it.
+    let mut running: Vec<String> = procs::inside(dirs, &w.path).into_iter().map(|p| p.name).filter(|n| !n.eq_ignore_ascii_case("git.exe")).collect();
     running.sort();
     running.dedup();
     let dirty = git::is_dirty(&w.path).unwrap_or(false);
