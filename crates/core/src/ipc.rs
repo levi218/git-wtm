@@ -160,6 +160,8 @@ pub fn serve(eng: Arc<Engine>) -> Result<()> {
         if h == INVALID_HANDLE_VALUE { Err(cow::os_err("open the daemon pipe")) } else { Ok(h) }
     };
     let mut h = pipe(true).context("is another wtm daemon running?")?;
+    // Which daemon wrote what, when several share a log or a drive.
+    eprintln!("daemon {} started, version {}, settings in {}", std::process::id(), env!("CARGO_PKG_VERSION"), home().display());
     crate::update::cleanup();
     // Clients can connect from here on, and wait until recovery is through.
     if let Err(e) = eng.recover() {
