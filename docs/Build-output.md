@@ -14,6 +14,8 @@ You can pick a main solution or project, in the wizard or with `wtm setup --main
 MSBuild compiles again whenever a project's folder changes; wtm avoids that only for what it builds itself.
 In a test with 24 projects, the first build in a new worktree took 12 s instead of 40 s, and
 creating the worktree 14 s instead of 2.4 s. If the build fails, the base checkout is used anyway.
+In a real repo whose projects reference each other, the first build in a worktree still compiled
+everything; see [Benchmark](Benchmark.md).
 
 Things to know:
 
