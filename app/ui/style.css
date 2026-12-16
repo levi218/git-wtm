@@ -139,6 +139,10 @@ td.acts button.icon { margin-left: 2px; }
 td.st-cell { width: 24px; }
 .pinned { display: inline-flex; margin-left: 6px; color: var(--accent); vertical-align: -2px; }
 .pinned .ic { width: 14px; height: 14px; display: block; }
+.session { display: inline-flex; margin-left: 6px; color: var(--quiet); vertical-align: -2px; }
+.session.live { color: var(--good); }
+.session.live .ic { fill: currentColor; fill-opacity: .2; }
+.session .ic { width: 14px; height: 14px; display: block; }
 .doing { display: inline-flex; align-items: center; gap: 6px; }
 section { margin-top: 28px; }
 section > h2 { margin-bottom: 8px; }

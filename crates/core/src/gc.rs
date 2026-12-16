@@ -82,7 +82,7 @@ impl Engine {
             let idle = (r.settings.idle_hours.unwrap_or(c.idle_hours) * 3600.0) as i64;
             let grace = (c.session_grace_minutes * 60.0) as i64;
             let recent = (c.evict_grace_minutes * 60.0) as i64;
-            let ended = w.session_ended.filter(|t| now - t >= grace);
+            let ended = w.session_ended.filter(|t| c.remove_after_session && now - t >= grace);
             // Looking for file writes reads the whole tree, so only do it when the cheap checks say "old".
             let quiet = now - w.last_activity >= recent.min(idle);
             if quiet || ended.is_some() {
