@@ -16,7 +16,7 @@ const disk = process.env.WTM_TEST_DISK || 'D:\\WTM\\testdrive\\wtm-test.vhdx';
 const port = 9333;
 assert(fs.statSync(disk).size + 400 * 2 ** 20 < 12 * 2 ** 30, 'disk budget: the test disk is too full');
 
-const env = { ...process.env, WTM_HOME: home, WTM_CLAUDE_SETTINGS: path.join(home, 'claude-settings.json'), WTM_EXE: path.join(bin, 'wtm.exe'),
+const env = { ...process.env, WTM_HOME: home, WTM_CLAUDE_SETTINGS: path.join(home, 'claude-settings.json'), WTM_EXE: path.join(bin, 'wtm.exe'), WTM_GH: path.join(home, 'gh.cmd'),
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, 'webview') };
 const wtm = (...a) => { const r = spawnSync(path.join(bin, 'wtm.exe'), a, { env, encoding: 'utf8' }); if (r.status) throw new Error(`wtm ${a}: ${r.stderr}`); return r.stdout.trim(); };
 const status = () => JSON.parse(wtm('--json', 'status'));
@@ -155,7 +155,18 @@ try {
     assert.equal(git(w.path, 'branch', '--show-current'), 'fix-login');
     fs.writeFileSync(path.join(w.path, 'src', 'Shop.Part03', 'C1.cs'), 'namespace X; public class Y {}\n');
     fs.writeFileSync(path.join(status().repos[0].worktrees.find(w => w.name === 'dark-mode').path, 'theme.bin'), Buffer.alloc(40 << 20, 7));
+    // Stands in for the GitHub CLI: `gh pr list --json` output.
+    fs.writeFileSync(path.join(home, 'gh.cmd'), '@echo [{"number":7,"state":"OPEN","isDraft":true,"url":"https://github.com/o/shop/pull/7","headRefName":"fix-login"},'
+      + '{"number":5,"state":"MERGED","isDraft":false,"url":"https://github.com/o/shop/pull/5","headRefName":"faster-search"}]\r\n');
     wtm('status'); await js(`call('measure').then(refresh)`);
+  });
+  await step('status tells what keeps a worktree', async () => {
+    await until('status column', `${row('faster-search')}.querySelector('td.health').innerText.includes('Merged, safe to delete')`);
+    const cell = n => js(`${row(n)}.querySelector('td.health').innerText`);
+    assert.match(await cell('fix-login'), /Uncommitted changes \+1\s+PR #7 draft/);
+    assert.match(await cell('faster-search'), /PR #5 merged/);
+    const h = status().repos[0].worktrees.find(w => w.name === 'fix-login').health;
+    assert.deepEqual(h.blockers, ['it has uncommitted changes', 'PR #7 is a draft']);
   });
   await step('pin', async () => {
     await click('Pin faster-search'); await until('pinned mark', `!!${row('faster-search')}.querySelector('.pinned')`); await sleep(300); await shot('07-repo');

@@ -395,7 +395,7 @@ impl Engine {
                 goldens,
                 strays,
                 fetched: Some(mtime(&r.path.join(".git").join("FETCH_HEAD"))).filter(|t| *t > 0),
-                worktrees: wts.iter().filter(|w| w.repo == r.id).cloned().collect(),
+                worktrees: wts.iter().filter(|w| w.repo == r.id).map(|w| Worktree { health: Some(self.health(w)), ..w.clone() }).collect(),
                 exclusive, quota,
                 fits: (!own.is_empty()).then(|| room / (exclusive / own.len() as u64).max(1 << 20)),
                 repo: r,

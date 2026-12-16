@@ -240,7 +240,10 @@ function repoPage() {
       h('thead', null, h('tr', null, h('th', null, 'Worktree'), h('th', { class: 'opt' }, 'Created by'),
         h('th', { class: 'num' }, 'Own size ', explain('What deleting it would free: the files it doesnâ€™t share with the base checkout.', 'tip-below')),
         h('th', { class: 'num opt' }, 'Shared ', explain('Files it shares with the base checkout. They take no extra space.', 'tip-below')),
-        h('th', { class: 'num' }, 'Last used'), h('th', null, h('span', { class: 'sr' }, 'Actions')))),
+        h('th', { class: 'num' }, 'Last used'),
+        h('th', null, 'Status ', explain('Whether it is still in use: an agent session that hasn’t ended, a program running in it, uncommitted changes, commits that aren’t pushed or an open pull request. '
+          + `Safe to delete means none of these. Deleting archives uncommitted work and keeps branches with commits either way. Pull requests are looked up with the GitHub CLI (gh), if it is signed in.`, 'tip-below tip-end')),
+        h('th', null, h('span', { class: 'sr' }, 'Actions')))),
       h('tbody', null, r.worktrees.map(w => row(w))))
       : h('p', { class: 'empty' }, 'No worktrees. Claude Code makes one with claude --worktree, or use New worktree.'),
     r.strays?.length > 0 && strays(r),
@@ -261,12 +264,38 @@ function row(w) {
     h('td', { class: 'num' }, size(w.exclusive)),
     h('td', { class: 'num quiet opt' }, size(w.shared)),
     h('td', { class: 'num' }, age(w.last_activity)),
+    health(w),
     h('td', { class: 'acts' }, busy ? doing(busy) : [
       ib('folder', `Open ${w.name}`, act(() => invoke('open_worktree', { id: w.id, terminal: false })), { tip: 'Open in Explorer' }),
       ib('terminal', `Terminal in ${w.name}`, act(() => invoke('open_worktree', { id: w.id, terminal: true })), { tip: 'Open a terminal here', cls: 'opt' }),
       w.pinned ? ib('unpin', `Unpin ${w.name}`, act(() => call('pin', { id: w.id, on: false })), { tip: 'Unpin, so it can be deleted automatically again' })
         : ib('pin', `Pin ${w.name}`, act(() => call('pin', { id: w.id, on: true })), { tip: 'Pin: never delete it automatically' }),
       ib('delete', `Delete ${w.name}`, removeWorktree(w), { tip: 'Delete (uncommitted work is archived)', cls: 'bad tip-end' })]));
+}
+
+const PR_STATE = { open: 'open', draft: 'draft', merged: 'merged', closed: 'closed' };
+
+/** Whether a worktree is still in use or can go, and its pull request. */
+function health(w) {
+  const x = w.health;
+  if (!x || w.state !== 'active') return h('td', { class: 'health' });
+  const pr = x.pr && h('button', { type: 'button', class: 'pr ' + x.pr.state, onclick: act(() => invoke('open_pr', { id: w.id })), 'data-tip': 'Open it on GitHub' },
+    `PR #${x.pr.number} ${PR_STATE[x.pr.state] || x.pr.state}`);
+  let main;
+  if (!x.blockers.length) {
+    main = x.checked == null ? h('span', { class: 'quiet' }, 'Checking…')
+      : h('span', { class: 'safe' }, icon('ok'), x.merged ? 'Merged, safe to delete' : 'Safe to delete');
+  } else {
+    const first = x.session_open ? (w.creator === 'claude' ? 'Claude session open' : 'Session open')
+      : x.running.length ? 'Program running'
+      : x.dirty ? 'Uncommitted changes'
+      : x.unpushed ? plural(x.unpushed, 'unpushed commit')
+      : 'In review';
+    const text = 'Still in use: ' + x.blockers.join('; ') + '.';
+    main = h('span', { class: 'in-use', tabindex: '0', role: 'note', 'aria-label': text, 'data-tip': text },
+      first, x.blockers.length > 1 && h('span', { class: 'quiet' }, ` +${x.blockers.length - 1}`));
+  }
+  return h('td', { class: 'health' }, main, pr && h('div', null, pr));
 }
 
 /** Worktrees git has for the repo that wtm didn't make. */

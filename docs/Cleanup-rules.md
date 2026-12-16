@@ -14,6 +14,25 @@ A worktree is removed when:
 Pinned worktrees, worktrees with a running program, and recently used ones stay.
 `wtm gc --dry-run` shows what would go, and why.
 
+## Is a worktree done?
+
+The app's **Status** column, and a line under each worktree in `wtm status`, say whether a worktree is
+still in use:
+
+- its agent session hasn't ended,
+- a program runs in it,
+- it has uncommitted changes,
+- it has commits that are on no remote branch and not in the main branch, or
+- its pull request is open or a draft.
+
+With none of these it says **Safe to delete** (**Merged, safe to delete** once its branch or PR is merged).
+Hover over a status to see everything that applies. git is asked every two minutes in the background;
+`wtm status --measure` asks right away.
+
+Pull requests come from the [GitHub CLI](https://cli.github.com/): if `gh` is installed and signed in, wtm runs
+`gh pr list` for each repo at most every five minutes and matches PRs to worktrees by branch. Without it the
+column shows the rest. `wtm --json status` has all of this under each worktree's `health`.
+
 ## Space limits
 
 Each repo has its own worktree space limit: the space its worktrees may use for files they don't share with

@@ -16,7 +16,7 @@ still work as `wtm base` and `wtm archive`.
 
 | Command | What it does |
 |---|---|
-| `wtm status` | repos, base checkouts, worktrees, and what each one really costs |
+| `wtm status` | repos, base checkouts, worktrees, what each one really costs, and whether it is still in use ([Is a worktree done?](Cleanup-rules.md#is-a-worktree-done)) |
 | `wtm fetch` | `git fetch`, so `wtm status` and the app show how many commits each base checkout is behind |
 | `wtm gc --dry-run` | show what housekeeping would remove, and why |
 | `wtm metrics` | how long creating, deleting, base checkout builds and fetches took |

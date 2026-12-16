@@ -44,6 +44,8 @@ pub struct Engine {
     /// Worktrees wtm didn't make, by path key: what they use, whether they have changes, and when
     /// that was measured. Walking one takes long, so the background loop does it, not `status`.
     pub(crate) stray_sizes: Mutex<HashMap<String, (cow::Usage, bool, i64)>>,
+    /// What git and GitHub say about each worktree; see health.rs.
+    pub(crate) health: Mutex<crate::health::Cache>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -148,6 +150,7 @@ impl Engine {
             builds: (Mutex::new(0), Condvar::new()),
             backend: Mutex::new(None),
             stray_sizes: Default::default(),
+            health: Default::default(),
         })
     }
     pub fn now(&self) -> i64 {
