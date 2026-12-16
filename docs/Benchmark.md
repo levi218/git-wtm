@@ -57,6 +57,38 @@ The two kinds of size measure different things:
 - **Building:** no gain. The first build in a wtm worktree compiled all 24 projects, as in a fresh checkout. The Dev
   Drive itself made no measurable difference to build times on this machine.
 
+## Storage of a repo with worktrees
+
+Disk space taken in all, as the drive's free space went down, for a new repo and then one and two worktrees.
+*Not built:* nothing is built anywhere, and wtm is set up from an unbuilt clone. *Built:* the repo and every
+worktree are built, and wtm is set up from the built checkout with `--main`.
+
+| | git, NTFS | wtm, Dev Drive |
+|---|---|---|
+| New repo, not built | 112 MB | ≈ 250 MB |
+| + 1 worktree, not built | 137 MB | ≈ 261 MB |
+| + 2 worktrees, not built | 163 MB | ≈ 272 MB |
+| New repo, built | 953 MB | 1,097 MB |
+| + 1 worktree, built | 1,818 MB | 1,155 MB |
+| + 2 worktrees, built | 2,677 MB | 1,257 MB |
+
+- **Each added worktree:**
+  - *git, not built:* about 25 MB, the checked-out source.
+  - *git, built:* about 850 MB, the source and the whole build output.
+  - *wtm, not built:* 10.6 MB of its own, by `wtm status --measure`. That's too little to see in the free space,
+    which moved by ±40 MB between readings here, so those rows add it to the repo's ≈ 250 MB.
+  - *wtm, built:* 25.5 MB of its own by `wtm status --measure`; the free space went down 60–70 MB, which includes
+    the spare worktree wtm makes again in the background.
+- **The new repo costs more with wtm:** a copy of the repo on the Dev Drive, a base checkout and a spare
+  worktree. Built, the base checkout's own build rewrites the assemblies, which then take their own space.
+  The original folder on D: isn't counted; it stays until you delete it after `wtm setup --finalize`.
+- **Break-even:** with build output, wtm takes less from the first worktree on, and each further one costs about
+  1/30 of a plain one. Without build output, wtm costs about 100 MB more for the repo and saves about 15 MB per
+  worktree, so it needs some seven worktrees to break even.
+- **The disk file:** the expandable disk file grows with everything written, not with the space in use. While wtm
+  set up the built repo, the file grew by more than 5 GB, to 13.8 GB, until it was compacted. Keep compacting
+  on (see [Dev Drive](Dev-Drive.md)), or leave room for the file to grow well past what the drive holds.
+
 ## Why the first build compiles everything
 
 MSBuild compiles a project again when an input is newer than its output. Two inputs carry the project's absolute
