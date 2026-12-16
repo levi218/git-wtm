@@ -71,6 +71,10 @@ enum Cmd {
         /// With --finalize: rename the old folder to <name>.wtm-backup
         #[arg(long)]
         rename_old: bool,
+        /// If git fsck finds problems in the copy that the original has too, fix them in the copy by
+        /// dropping the reflog entries and refs that point at missing objects. Your folder isn't changed
+        #[arg(long)]
+        repair: bool,
     },
     /// Look at a repo without changing anything
     Inspect { path: Option<PathBuf> },
@@ -262,7 +266,7 @@ fn run(cli: Cli) -> Result<()> {
     let show = |v: Value| println!("{}", serde_json::to_string_pretty(&v).unwrap());
     let pid = Some(std::process::id());
     match cli.cmd {
-        Cmd::Setup { path, root, new_drive, letter, size_gb, expandable, base, migrate, quota_gb, idle_hours, main, no_hooks, dry_run, yes, undo, finalize, rename_old } => {
+        Cmd::Setup { path, root, new_drive, letter, size_gb, expandable, base, migrate, quota_gb, idle_hours, main, no_hooks, dry_run, yes, undo, finalize, rename_old, repair } => {
             let path = cow::clean(&path.unwrap_or(here()?));
             if undo {
                 let v: Vec<String> = call(&Request::SetupUndo { source: path })?;
@@ -287,7 +291,7 @@ fn run(cli: Cli) -> Result<()> {
             let choices = Choices {
                 source: i.path.clone(), drive, root, dest: None, goldens: base, migrate: migrate.iter().map(|p| cow::clean(p)).collect(),
                 quota_gb, idle_hours, install_hooks: !no_hooks,
-                main, settings: None,
+                main, settings: None, repair,
             };
             let p: Plan = call(&Request::SetupPlan { choices: choices.clone() })?;
             println!("\nPlan (needs about {} on the Dev Drive):", gb(p.estimate_bytes));

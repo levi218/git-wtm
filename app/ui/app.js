@@ -585,7 +585,7 @@ async function inspectFolder(path) {
 }
 function choices() {
   const { i, o } = wiz;
-  return { source: i.path, drive: o.newDrive ? { file: o.file, size_gb: Number(o.size), letter: o.letter.toUpperCase(), fixed: o.fixed } : null, root: o.newDrive ? `${o.letter.toUpperCase()}:\\wt` : o.root, dest: null, goldens: [...o.goldens], migrate: [...o.migrate], quota_gb: o.quota === '' ? null : Number(o.quota), idle_hours: Number(o.idle), install_hooks: o.hooks, main: o.main || null, settings: null };
+  return { source: i.path, drive: o.newDrive ? { file: o.file, size_gb: Number(o.size), letter: o.letter.toUpperCase(), fixed: o.fixed } : null, root: o.newDrive ? `${o.letter.toUpperCase()}:\\wt` : o.root, dest: null, goldens: [...o.goldens], migrate: [...o.migrate], quota_gb: o.quota === '' ? null : Number(o.quota), idle_hours: Number(o.idle), install_hooks: o.hooks, main: o.main || null, settings: null, repair: !!wiz.repair };
 }
 
 function wizardPage() {
@@ -606,7 +606,8 @@ function wizardPage() {
     w.done && [h('p', { class: 'msg' }, `Use ${w.plan.dest} from now on. Finish to keep this setup, or undo it to go back to how things were.`),
       h('div', { class: 'buttons' }, h('button', { class: 'main', disabled: w.busy, onclick: finish(false) }, 'Finish'),
         w.plan.dest !== w.i.path && h('button', { disabled: w.busy, onclick: finish(true) }, 'Finish and rename the old folder'), h('button', { class: 'bad', disabled: w.busy, onclick: undo }, 'Undo'))],
-    w.error && !w.done && h('div', { class: 'buttons' }, h('button', { class: 'main', onclick: runSetup }, 'Try again'), h('button', { class: 'bad', onclick: undo }, 'Undo'))];
+    w.error && !w.done && h('div', { class: 'buttons' }, h('button', { class: 'main', onclick: runSetup }, 'Try again'),
+      /the original has them too/.test(w.error) && h('button', { onclick: repairCopy }, 'Repair the copy…'), h('button', { class: 'bad', onclick: undo }, 'Undo'))];
 }
 
 const checks = i => h('ul', { class: 'steps' }, i.checks.map(c => h('li', null, state(c.level), h('div', null, c.name, h('div', { class: 'quiet small' }, named(c.detail))))));
@@ -684,6 +685,11 @@ async function runSetup() {
   clearInterval(poll);
   w.progress = await call('setup_progress').catch(() => w.progress);
   await refresh(); if (w === wiz) wizardGo({});
+}
+async function repairCopy() {
+  if (!await ask('Repair the copy?', 'git fsck found the same problems in your folder, so copying again won’t help. Repairing drops the reflog entries and refs that point at missing objects, in the copy only. Your folder isn’t changed. The step shows which refs were dropped.', 'Repair and go on')) return;
+  wiz.repair = true;
+  await runSetup();
 }
 const finish = rename => tryTo('Finishing…', async () => {
   toast(await call('setup_finalize', { source: wiz.i.path, rename_old: rename }));

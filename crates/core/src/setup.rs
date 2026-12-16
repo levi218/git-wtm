@@ -34,6 +34,9 @@ pub struct Choices {
     /// The solution or project to build in each golden. Optional: goldens take over existing output.
     pub main: Option<String>,
     pub settings: Option<RepoSettings>,
+    /// When git fsck finds problems in the copy that the original has too, fix them in the copy:
+    /// drop reflog entries and refs that point at missing objects. The original is never touched.
+    pub repair: bool,
 }
 
 impl Choices {
@@ -83,6 +86,8 @@ struct Journal {
     hooks_installed: bool,
     finalized: bool,
     bench: Vec<String>,
+    /// Refs the repair dropped from the copy; the comparison with the original leaves them out.
+    dropped_refs: Vec<String>,
 }
 
 static PROGRESS: Mutex<Vec<Step>> = Mutex::new(vec![]);
@@ -111,10 +116,92 @@ fn snapshot(dir: &Path) -> Result<String> {
     let mut s = String::new();
     // Refs that git keeps per linked worktree are not part of the copy.
     for a in [&["status", "--porcelain"][..], &["for-each-ref", "--format=%(objectname) %(refname)"], &["stash", "list"], &["rev-parse", "HEAD"]] {
-        s += &git::run(dir, a)?;
+        // Remote-tracking branches only mirror the remote, and an editor that fetches in the
+        // background moves them at any time. The next fetch brings them up to date.
+        s += &git::run(dir, a)?.lines().filter(|l| !remote(l)).collect::<Vec<_>>().join("\n");
         s += "\n--\n";
     }
     Ok(s)
+}
+
+fn remote(snapshot_line: &str) -> bool {
+    snapshot_line.contains(" refs/remotes/")
+}
+
+/// Lines of `snapshot` about these refs left out.
+fn without_refs(snap: &str, refs: &[String]) -> String {
+    snap.lines().filter(|l| !refs.iter().any(|r| l.ends_with(&format!(" {r}")))).map(|l| format!("{l}\n")).collect()
+}
+
+/// The problems `git fsck --connectivity-only` finds, or None.
+fn fsck(dir: &Path) -> Result<Option<String>> {
+    let o = git::cmd(dir).args(["fsck", "--connectivity-only", "--no-dangling", "--no-progress"]).output()?;
+    if o.status.success() {
+        return Ok(None);
+    }
+    let all = String::from_utf8_lossy(&o.stderr).into_owned() + &String::from_utf8_lossy(&o.stdout);
+    let lines: Vec<&str> = all.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut out = lines.iter().take(8).map(|l| format!("  {l}\n")).collect::<String>();
+    if lines.len() > 8 {
+        out += &format!("  and {} more\n", lines.len() - 8);
+    }
+    Ok(Some(out))
+}
+
+/// Object files the original has and the copy doesn't: written while the copy ran. git never
+/// changes an object file once written, so adding them is all it takes.
+fn top_up_objects(from: &Path, to: &Path) -> Result<usize> {
+    let (src, dst) = (from.join(".git").join("objects"), to.join(".git").join("objects"));
+    let mut n = 0;
+    for (f, _) in cow::walk_files(&src) {
+        let rel = f.strip_prefix(&src)?;
+        let t = dst.join(rel);
+        if !t.exists() {
+            std::fs::create_dir_all(t.parent().unwrap())?;
+            std::fs::copy(&f, &t).with_context(|| format!("copy {}", f.display()))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Fix the copy: drop reflog entries and refs that point at objects it doesn't have. Returns the refs dropped.
+fn repair(dir: &Path) -> Result<Vec<String>> {
+    let refs = git::run(dir, &["for-each-ref", "--format=%(objectname) %(refname)"])?;
+    let mut dropped = vec![];
+    for (sha, name) in refs.lines().filter_map(|l| l.split_once(' ')) {
+        if !git::ok(dir, &["cat-file", "-e", sha]) {
+            git::run(dir, &["update-ref", "-d", name])?;
+            dropped.push(name.to_string());
+        }
+    }
+    // After the refs: it reads every ref, and stops at one it can't.
+    git::run(dir, &["reflog", "expire", "--stale-fix", "--expire=never", "--expire-unreachable=never", "--all"])?;
+    Ok(dropped)
+}
+
+pub const FSCK_PROBLEMS: &str = "git fsck found problems in the copy";
+
+/// Make sure the copy is whole, and repair it if allowed.
+fn check_copy(c: &Choices, j: &mut Journal) -> Result<String> {
+    if fsck(&j.dest)?.is_none() {
+        return Ok(String::new());
+    }
+    let added = top_up_objects(&c.source, &j.dest)?;
+    let Some(problems) = fsck(&j.dest)? else { return Ok(format!("added {added} objects git wrote while copying")) };
+    if !c.repair {
+        if fsck(&c.source)?.is_none() {
+            bail!("{FSCK_PROBLEMS}, though the original has none now; it probably changed while it was copied. Run setup again to copy it again.\n{problems}");
+        }
+        bail!("{FSCK_PROBLEMS}, and the original has them too:\n{problems}\
+            Repairing drops the reflog entries and refs that point at missing objects, in the copy only; your folder isn't changed. \
+            To repair, run setup again with --repair, or fix the original and run setup again");
+    }
+    j.dropped_refs = repair(&j.dest)?;
+    if let Some(left) = fsck(&j.dest)? {
+        bail!("{FSCK_PROBLEMS} that repairing can't fix:\n{left}");
+    }
+    Ok(if j.dropped_refs.is_empty() { "repaired the reflogs".into() } else { format!("repaired; dropped {}", j.dropped_refs.join(", ")) })
 }
 
 fn step(id: &str, title: String, commands: Vec<String>, admin: bool) -> Step {
@@ -295,11 +382,13 @@ fn run_step(eng: &Engine, c: &Choices, j: &mut Journal, s: &Step) -> Result<Stri
             save(j)?;
             let before = snapshot(&c.source)?;
             copy_repo(&c.source, &j.dest)?;
-            git::run(&j.dest, &["fsck", "--connectivity-only"])?;
+            let note = check_copy(c, j)?;
             let after = snapshot(&j.dest)?;
-            ensure!(before == after, "the copy differs from the original:\n{}", first_difference(&before, &after));
+            let (b, a) = (without_refs(&before, &j.dropped_refs), without_refs(&after, &j.dropped_refs));
+            ensure!(b == a, "the copy differs from the original:\n{}", first_difference(&b, &a));
             ensure!(snapshot(&c.source)? == before, "the original changed while it was copied; run setup again");
             j.snapshot = after;
+            return Ok(note);
         }
         "enroll" => {
             if eng.config().root != c.root {
@@ -344,8 +433,17 @@ fn first_difference(a: &str, b: &str) -> String {
 /// Copy all files with their timestamps, like `robocopy /E /COPY:DAT`, re-pointing links that lead
 /// into the repo. The copy's list of linked worktrees is cleared: those entries still point at the
 /// original's worktrees, and a git command in the copy could otherwise delete them.
+///
+/// git's objects go last. git only adds objects (until it cleans up), so every object the copied
+/// refs point at is then in the copy, even when an editor fetches or commits while it runs.
 fn copy_repo(from: &Path, to: &Path) -> Result<()> {
-    cow::copy_tree(from, to)?;
+    let objects = Path::new(".git").join("objects");
+    if from.join(&objects).is_dir() {
+        cow::copy_tree_except(from, to, &[".git/objects".into()])?;
+        cow::copy_tree(&from.join(&objects), &to.join(&objects))?;
+    } else {
+        cow::copy_tree(from, to)?;
+    }
     cow::remove_tree(&to.join(".git").join("worktrees"))?;
     Ok(())
 }
@@ -425,7 +523,7 @@ pub fn undo(eng: &Engine, source: &Path) -> Result<Vec<String>> {
     if j.copied && !j.snapshot.is_empty() && j.dest.exists() {
         let now = snapshot(&j.dest)?;
         // Refs wtm itself made there don't count as work.
-        let strip = |s: &str| s.lines().filter(|l| !l.contains(" refs/wtm/migrated/")).collect::<Vec<_>>().join("\n");
+        let strip = |s: &str| s.lines().filter(|l| !l.contains(" refs/wtm/migrated/") && !remote(l)).collect::<Vec<_>>().join("\n");
         ensure!(strip(&now) == strip(&j.snapshot), "{} has changes the original doesn't have; move them over first:\n{}", j.dest.display(), first_difference(&j.snapshot, &now));
     }
     if let Some(r) = &repo {
@@ -497,4 +595,98 @@ pub fn finalize(source: &Path, rename_old: bool) -> Result<String> {
     j.finalized = true;
     save(&j)?;
     Ok(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("git").current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+    fn repo(name: &str, files: usize) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("wtm-setup-{name}-{}", std::process::id()));
+        let _ = cow::remove_tree(&base);
+        let src = base.join("src");
+        for i in 0..files {
+            let f = src.join(format!("d{}/f{i}.txt", i / 50));
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, format!("{i}")).unwrap();
+        }
+        git(&src, &["init", "-q", "-b", "main"]);
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-qm", "init"]);
+        (base, src)
+    }
+    fn choices(src: &Path, repair: bool) -> Choices {
+        Choices { source: src.to_path_buf(), repair, ..Default::default() }
+    }
+
+    /// An editor that fetches while the repo is copied: the refs must never point past the objects.
+    #[test]
+    fn a_fetch_during_the_copy_leaves_it_whole() {
+        let (base, src) = repo("race", 8000);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (s, halt) = (src.clone(), stop.clone());
+        let fetch = std::thread::spawn(move || {
+            let mut i = 0;
+            while !halt.load(std::sync::atomic::Ordering::Relaxed) {
+                let c = git(&s, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", &format!("fetched {i}")]);
+                git(&s, &["update-ref", "refs/remotes/origin/main", &c]);
+                i += 1;
+            }
+        });
+        for round in 0..2 {
+            let dest = base.join(format!("copy{round}"));
+            copy_repo(&src, &dest).unwrap();
+            // Straight after copying, before anything could add what is missing.
+            assert!(fsck(&dest).unwrap().is_none(), "round {round}: {}", fsck(&dest).unwrap().unwrap());
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        fetch.join().unwrap();
+        cow::remove_tree(&base).unwrap();
+    }
+
+    /// Objects written after the copy are brought over without asking.
+    #[test]
+    fn missing_new_objects_are_added() {
+        let (base, src) = repo("topup", 10);
+        let dest = base.join("copy");
+        copy_repo(&src, &dest).unwrap();
+        std::fs::write(src.join("new.txt"), "new").unwrap();
+        git(&src, &["add", "new.txt"]);
+        git(&src, &["commit", "-qm", "later"]);
+        // As if the ref was copied after this commit, and its objects weren't.
+        std::fs::copy(src.join(".git/refs/heads/main"), dest.join(".git/refs/heads/main")).unwrap();
+        assert!(fsck(&dest).unwrap().is_some());
+        let mut j = Journal { dest: dest.clone(), ..Default::default() };
+        assert!(check_copy(&choices(&src, false), &mut j).unwrap().starts_with("added"));
+        assert!(fsck(&dest).unwrap().is_none());
+        cow::remove_tree(&base).unwrap();
+    }
+
+    /// A problem the original has too is only repaired when asked, and only in the copy.
+    #[test]
+    fn a_broken_original_is_repaired_in_the_copy_when_asked() {
+        let (base, src) = repo("broken", 10);
+        let gone = "1234567890123456789012345678901234567890";
+        std::fs::write(src.join(".git/refs/heads/lost"), format!("{gone}\n")).unwrap();
+        assert!(fsck(&src).unwrap().is_some());
+        let before = std::fs::read(src.join(".git/refs/heads/lost")).unwrap();
+        let dest = base.join("copy");
+        copy_repo(&src, &dest).unwrap();
+        let mut j = Journal { dest: dest.clone(), ..Default::default() };
+        let e = format!("{:#}", check_copy(&choices(&src, false), &mut j).unwrap_err());
+        assert!(e.contains("the original has them too") && e.contains("--repair"), "{e}");
+        let note = check_copy(&choices(&src, true), &mut j).unwrap();
+        assert_eq!(j.dropped_refs, vec!["refs/heads/lost".to_string()], "{note}");
+        assert!(fsck(&dest).unwrap().is_none());
+        assert_eq!(std::fs::read(src.join(".git/refs/heads/lost")).unwrap(), before, "the original is untouched");
+        let (b, a) = (without_refs(&snapshot(&src).unwrap(), &j.dropped_refs), without_refs(&snapshot(&dest).unwrap(), &j.dropped_refs));
+        assert_eq!(b, a);
+        cow::remove_tree(&base).unwrap();
+    }
 }
