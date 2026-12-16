@@ -128,7 +128,9 @@ async function refresh() {
   if (view.page === 'repo' || view.page === 'trash') drawMain();
 }
 
-function go(v) { view = v; drawSide(); drawMain(); $('main').focus(); }
+/** From Start until Finish or Undo, the setup's page is the only one: leaving it would lose Finish and Undo. */
+const locked = () => wiz?.step === 'run';
+function go(v) { if (locked() && v.page !== 'wizard') return; view = v; drawSide(); drawMain(); $('main').focus(); }
 
 // ---- the bar at the top: how full the Dev Drive is ----
 
@@ -183,26 +185,18 @@ const cleanUp = act(async () => {
 
 function drawSide() {
   if (view.page === 'repo' && !S.repos.some(r => r.repo.id === view.id)) view.id = S.repos[0]?.repo.id ?? null;
-  const item = (v, on, ...k) => h('button', { onclick: () => go(v), 'aria-current': on ? 'true' : null }, ...k);
+  const off = locked();
+  const item = (v, on, ...k) => h('button', { onclick: () => go(v), disabled: off, 'aria-current': on ? 'true' : null }, ...k);
   const n = S.trash.length;
   $('side').replaceChildren(
     ...S.repos.map(r => item({ page: 'repo', id: r.repo.id }, ['repo', 'settings'].includes(view.page) && view.id === r.repo.id,
       h('span', { class: 'repo' }, h('span', null, r.repo.name), r.strays?.length > 0 && strayMark(r), h('span', { class: 'quiet num' }, size(r.exclusive))))),
-    wiz?.i && setupItem(),
-    h('button', { class: 'add', onclick: addRepo, 'aria-label': 'Add repo', 'data-tip': 'Add repo' }, icon('plus')),
+    h('button', { class: 'add', onclick: startWizard, disabled: off, 'aria-label': 'Add repo', 'data-tip': 'Add repo' }, icon('plus')),
     h('div', { class: 'push' }),
     item({ page: 'activity' }, view.page === 'activity', icon('activity'), 'Activity'),
-    h('button', { onclick: () => go({ page: 'trash' }), 'aria-current': view.page === 'trash' ? 'true' : null, 'aria-label': `Archive (${n})` },
+    h('button', { onclick: () => go({ page: 'trash' }), disabled: off, 'aria-current': view.page === 'trash' ? 'true' : null, 'aria-label': `Archive (${n})` },
       icon('archive'), 'Archive', n > 0 && h('span', { class: 'badge' }, String(n))),
     item({ page: 'machine' }, view.page === 'machine', icon('cog'), 'Settings'));
-}
-
-/** A setup that was started stays reachable from the side bar until it is finished or undone. */
-function setupItem() {
-  const name = wiz.i.path.split('\\').pop(), running = wiz.step === 'run' && !wiz.done && !wiz.error;
-  const text = wiz.step === 'run' ? `Setting up ${name}` : `Add ${name}`;
-  return h('button', { onclick: () => go({ page: 'wizard' }), 'aria-current': view.page === 'wizard' ? 'true' : null, 'aria-label': text },
-    icon(running ? 'spinner' : 'plus'), h('span', { class: 'repo' }, h('span', null, text)));
 }
 
 /** Worktrees git has but this app didn't make take their full size; the repo list says so instead of the top bar. */
@@ -237,7 +231,7 @@ function limitText(c) {
 function repoPage() {
   const r = S.repos.find(x => x.repo.id === view.id);
   if (!r) return [h('h1', null, 'No repos yet'), h('p', { class: 'msg quiet' }, 'Add a repo to give each agent its own ready-built worktree without copying the whole tree.'),
-    h('button', { class: 'main', onclick: addRepo }, icon('plus'), 'Add repo')];
+    h('button', { class: 'main', onclick: startWizard }, icon('plus'), 'Add repo')];
   const { repo } = r;
   return [
     h('div', { class: 'head' },
@@ -578,9 +572,8 @@ async function trashPage() {
 // ---- wizard ----
 
 function startWizard() { wiz = { step: 'pick' }; go({ page: 'wizard' }); }
-/** Back to a setup in progress, or start one. A new one is only a Back away. */
-function addRepo() { if (wiz?.i) go({ page: 'wizard' }); else startWizard(); }
 // Finish and Undo end the setup; what still comes in for it after that has nowhere to go.
+// The side bar is redrawn because it is locked while the setup runs.
 const wizardGo = o => { if (!wiz) return; Object.assign(wiz, o); drawSide(); if (view.page === 'wizard') drawMain(); };
 const tryTo = (busy, fn) => async () => { wizardGo({ busy, error: null }); try { await fn(); } catch (e) { wizardGo({ error: String(e) }); } wizardGo({ busy: null }); };
 
