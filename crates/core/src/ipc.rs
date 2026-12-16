@@ -39,6 +39,8 @@ pub enum Request {
     GoldenRefresh { repo: String, branch: String },
     GoldenRemove { repo: String, branch: String },
     Create(CreateReq),
+    /// Fill a worktree the Codex app made from a base checkout, and manage it.
+    AdoptCodex { path: PathBuf },
     Remove { id: i64, pid: Option<u32>, why: String },
     /// Delete a worktree git has but wtm didn't make.
     RemoveStray { path: PathBuf, pid: Option<u32> },
@@ -265,7 +267,7 @@ fn background(eng: &Arc<Engine>) {
 
 fn dispatch(e: &Arc<Engine>, q: Request) -> Result<Value> {
     use Request::*;
-    if matches!(q, Create { .. } | Remove { .. } | RemoveStray { .. } | Restore { .. } | GoldenRefresh { .. } | RepoFor { .. } | WorktreeFor { .. } | SessionEnd { .. }) {
+    if matches!(q, Create { .. } | AdoptCodex { .. } | Remove { .. } | RemoveStray { .. } | Restore { .. } | GoldenRefresh { .. } | RepoFor { .. } | WorktreeFor { .. } | SessionEnd { .. }) {
         e.wait_online();
     }
     Ok(match q {
@@ -328,6 +330,7 @@ fn dispatch(e: &Arc<Engine>, q: Request) -> Result<Value> {
             }
             json!(null)
         }
+        AdoptCodex { path } => json!(e.adopt_codex(&path)?),
         Restore { id, name } => json!(e.restore(id, name)?),
         Gc { dry_run } => {
             e.measure_all(0)?;

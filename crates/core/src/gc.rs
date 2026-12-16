@@ -29,6 +29,11 @@ pub struct GcReport {
 
 const GB: f64 = (1u64 << 30) as f64;
 
+/// The agent that made a worktree, by name.
+fn agent(creator: &str) -> &'static str {
+    match creator { "codex" => "Codex", "claude" => "Claude", _ => "agent" }
+}
+
 fn mtime(p: &Path) -> i64 {
     std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
 }
@@ -75,7 +80,8 @@ impl Engine {
             out.planned.push(Planned { id: w.id, repo: r.name.clone(), name: w.name.clone(), why });
         };
         let all: Vec<Worktree> = self.reg().worktrees()?.into_iter().filter(|w| w.state == "active" && w.path.exists()).collect();
-        let free_to_go = |w: &Worktree| !w.pinned && procs::inside(&dirs, &w.path).is_empty();
+        // The Codex app removes its own worktrees; removing one under it would break its task.
+        let free_to_go = |w: &Worktree| !w.pinned && w.creator != crate::codex::APP_CREATOR && procs::inside(&dirs, &w.path).is_empty();
         let mut keep: Vec<Worktree> = vec![];
         for mut w in all {
             let Some(r) = repo(&w.repo) else { continue };
@@ -92,7 +98,7 @@ impl Engine {
             if free_to_go(&w) {
                 // Work after the session's end means a person took over.
                 if ended.is_some_and(|t| w.last_activity <= t + 60) {
-                    plan(&w, r, "its Claude session ended".into(), &mut out);
+                    plan(&w, r, format!("its {} session ended", agent(&w.creator)), &mut out);
                     continue;
                 }
                 if now - w.last_activity >= idle {

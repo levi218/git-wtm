@@ -6,7 +6,7 @@ A background process removes old worktrees so the Dev Drive doesn't fill up.
 
 A worktree is removed when:
 
-- its Claude session ended over an hour ago,
+- its agent's session (Claude Code, or Codex started with `wtm codex`) ended over an hour ago,
 - its branch is merged,
 - it has been idle for 48 hours, or
 - (least recently used first) its repo is over its space limit, or the drive's free space runs out.

@@ -13,7 +13,7 @@ pub struct Config {
     /// Keep at least this much of the volume free.
     pub free_floor_gb: f64,
     pub idle_hours: f64,
-    /// How long after its Claude session ended a worktree is kept.
+    /// How long after its agent's session (Claude Code or Codex) ended a worktree is kept.
     pub session_grace_minutes: f64,
     /// A worktree active this recently is never evicted for space.
     pub evict_grace_minutes: f64,

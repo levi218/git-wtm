@@ -91,6 +91,25 @@ enum Cmd {
         #[arg(long)]
         branch: Option<String>,
     },
+    /// Start Codex in a worktree of its own: made now, or reused if it exists.
+    /// With --setup, fill a worktree the Codex app just made (its local environment's setup script)
+    Codex {
+        #[arg(required_unless_present = "setup")]
+        name: Option<String>,
+        /// Run as the Codex app's setup script: fill this worktree (default: the current folder) from a base checkout
+        #[arg(long, value_name = "WORKTREE", num_args = 0..=1, default_missing_value = ".", conflicts_with_all = ["name", "repo", "base", "branch", "args"])]
+        setup: Option<PathBuf>,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        base: Option<String>,
+        /// Default: codex/<name>
+        #[arg(long)]
+        branch: Option<String>,
+        /// Passed on to Codex, after --
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
     /// Archive what would be lost, then delete the worktree
     Remove {
         name: String,
@@ -373,6 +392,31 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Create { name, repo, base, branch } => {
             let w: Worktree = call(&Request::Create(CreateReq { repo: repo_key(repo)?, name, base, branch, creator: "manual".into(), ..Default::default() }))?;
             if js { show(json!(w)) } else { println!("{}", w.path.display()) }
+        }
+        Cmd::Codex { setup: Some(p), .. } => {
+            let p = cow::clean(&std::path::absolute(&p)?);
+            let w: Worktree = call(&Request::AdoptCodex { path: p })?;
+            if js { show(json!(w)) } else { println!("wtm: {} is a ready-built worktree now; the Codex app still owns it", w.path.display()) }
+        }
+        Cmd::Codex { name, repo, base, branch, args, .. } => {
+            let name = name.context("give the worktree a name")?;
+            // Before the worktree, so a missing Codex doesn't leave one behind.
+            let exe = wtm_core::codex::exe()?;
+            let session = format!("codex-{}", std::process::id());
+            let branch = Some(branch.unwrap_or_else(|| wtm_core::codex::branch(&name)));
+            let w: Worktree = call(&Request::Create(CreateReq {
+                repo: repo_key(repo)?, name, base, branch, creator: wtm_core::codex::CREATOR.into(), session: Some(session), reuse: true,
+            }))?;
+            eprintln!("wtm: Codex works in {} ({})", w.path.display(), w.branch.as_deref().unwrap_or("detached"));
+            let code = wtm_core::codex::run(&exe, &w.path, &args);
+            // Whatever happened to Codex, its session is over; the cleanup's grace period starts now.
+            let ended = call::<Value>(&Request::SessionEnd { session: None, worktree: Some(w.id) });
+            let code = code?;
+            ended?;
+            let c: Config = call(&Request::GetConfig)?;
+            eprintln!("wtm: Codex is done. {} is kept for {:.0} minutes, and longer if you work in it; `wtm codex {}` goes back to it.",
+                w.name, c.session_grace_minutes, w.name);
+            std::process::exit(code);
         }
         Cmd::Remove { name, repo } => {
             let w = find(&name, repo)?;

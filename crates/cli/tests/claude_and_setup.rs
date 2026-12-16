@@ -55,6 +55,94 @@ fn session_end_lets_gc_collect() {
     assert_eq!(e.names(), ["mine"], "a worktree a person made isn't tied to the session");
 }
 
+/// `wtm codex`: a worktree of its own, Codex started in it, and the session's end recorded.
+#[test]
+fn codex_runs_in_a_worktree_of_its_own() {
+    let e = Env::new("codex");
+    assert!(e.err(&["codex", "fix"]).contains("doesn't exist"));
+    assert!(e.names().is_empty(), "no Codex, no worktree");
+    // Stands in for Codex: notes where it ran, its arguments and what wtm said meanwhile.
+    write(e.home.join("codex.cmd"), "@cd> \"%~dp0ran.txt\"\r\n@echo %*>> \"%~dp0ran.txt\"\r\n@\"%WTM_EXE%\" --json status > \"%~dp0during.json\"\r\n@exit /b 3\r\n");
+    let o = e.run(&["codex", "fix", "--", "--model", "m", "two words"]);
+    assert_eq!(o.status.code(), Some(3), "Codex's exit code is wtm's: {}", String::from_utf8_lossy(&o.stderr));
+    let ran = std::fs::read_to_string(e.home.join("ran.txt")).unwrap();
+    let mut lines = ran.lines();
+    let w = e.worktrees().into_iter().find(|w| w["name"] == "fix").unwrap();
+    assert_eq!(wtm_core::cow::path_key(Path::new(lines.next().unwrap())), wtm_core::cow::path_key(Path::new(w["path"].as_str().unwrap())), "Codex runs in the worktree");
+    assert_eq!(lines.next().unwrap(), "--model m \"two words\"");
+    let during: Value = serde_json::from_str(&std::fs::read_to_string(e.home.join("during.json")).unwrap()).unwrap();
+    let d = &during["repos"][0]["worktrees"][0];
+    assert_eq!((d["creator"].clone(), d["branch"].clone(), d["session_ended"].clone()), (json!("codex"), json!("codex/fix"), Value::Null));
+    assert!(d["session"].as_str().unwrap().starts_with("codex-"));
+    assert!(w["session_ended"].is_i64(), "the session ended with Codex");
+    assert!(git(Path::new(w["path"].as_str().unwrap()), &["status", "--porcelain"]).is_empty());
+
+    // Going back reopens the session in the same worktree.
+    write(e.home.join("codex.cmd"), "@\"%WTM_EXE%\" --json status > \"%~dp0during.json\"\r\n");
+    assert_eq!(e.run(&["codex", "fix"]).status.code(), Some(0));
+    let during: Value = serde_json::from_str(&std::fs::read_to_string(e.home.join("during.json")).unwrap()).unwrap();
+    assert_eq!(during["repos"][0]["worktrees"].as_array().unwrap().len(), 1);
+    assert_eq!(during["repos"][0]["worktrees"][0]["session_ended"], Value::Null);
+
+    e.hours_later(0.5);
+    e.ok(&["gc"]);
+    assert_eq!(e.names(), ["fix"], "there is a grace period");
+    e.hours_later(1.1);
+    assert!(e.ok(&["gc", "--dry-run"]).contains("its Codex session ended"));
+    e.ok(&["gc"]);
+    assert!(e.names().is_empty());
+}
+
+/// The Codex app makes its own worktree, then runs its setup script there: `wtm codex --setup`.
+#[test]
+fn a_worktree_the_codex_app_made_is_filled_and_kept() {
+    let mut e = Env::new("codexapp");
+    // As the Codex app does it: a detached worktree under its worktree root, with what it carried over.
+    let p = e.dir.join("codex-home").join("worktrees").join("a1b2").join("app");
+    git(&e.repo, &["worktree", "add", "--quiet", "--detach", p.to_str().unwrap(), "HEAD"]);
+    write(p.join("src/m0/f0.txt"), "changed by the user before the task");
+    write(p.join("notes.txt"), "untracked");
+    write(p.join(".vs/settings.json"), "from .worktreeinclude");
+    let head = git(&p, &["rev-parse", "HEAD"]);
+    assert!(!p.join("bin/out.bin").exists());
+
+    e.cwd = Some(p.clone());
+    let w = e.json(&["codex", "--setup"]);
+    assert_eq!((w["creator"].clone(), w["name"].clone()), (json!("codex-app"), json!("codex-a1b2-app")));
+    assert!(p.join("bin/out.bin").exists(), "the build output came from the base checkout");
+    assert_eq!(std::fs::read_to_string(p.join("src/m0/f0.txt")).unwrap(), "changed by the user before the task");
+    assert_eq!(std::fs::read_to_string(p.join(".vs/settings.json")).unwrap(), "from .worktreeinclude");
+    assert_eq!(git(&p, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&p, &["status", "--porcelain"]), "M src/m0/f0.txt\n?? notes.txt", "only what the app carried over differs");
+    assert_eq!(git(&e.repo, &["stash", "list"]), "", "nothing is left in the stash");
+    assert_eq!(e.json(&["codex", "--setup"])["id"], w["id"], "running it again changes nothing");
+    e.cwd = None;
+
+    let s = e.json(&["status", "--measure"]);
+    let r = &s["repos"][0];
+    assert_eq!(r["strays"], json!([]), "it is managed, not a stray");
+    let x = r["worktrees"].as_array().unwrap().iter().find(|x| x["id"] == w["id"]).unwrap();
+    assert!(x["shared"].as_u64().unwrap() > x["exclusive"].as_u64().unwrap(), "it shares its files with the base checkout");
+
+    e.hours_later(100.0);
+    e.ok(&["gc"]);
+    assert!(p.exists(), "the Codex app cleans up its own worktrees");
+    // Which it does with git.
+    git(&e.repo, &["worktree", "remove", "--force", p.to_str().unwrap()]);
+    e.ok(&["gc"]);
+    assert!(e.names().is_empty(), "wtm forgets it once the app removed it");
+    e.check_consistent();
+
+    // Off the Dev Drive it can't be a clone, and the message says what to change.
+    let off = std::env::temp_dir().join(format!("wtm-codex-off-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&off);
+    git(&e.repo, &["worktree", "add", "--quiet", "--detach", off.to_str().unwrap(), "HEAD"]);
+    e.cwd = Some(off.clone());
+    assert!(e.err(&["codex", "--setup"]).contains("Worktree root"));
+    e.cwd = None;
+    git(&e.repo, &["worktree", "remove", "--force", off.to_str().unwrap()]);
+}
+
 #[test]
 fn a_resumed_session_keeps_its_worktree() {
     let e = Env::new("resumed");

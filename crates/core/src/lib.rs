@@ -1,5 +1,6 @@
 pub mod compact;
 pub mod config;
+pub mod codex;
 pub mod cow;
 pub mod drive;
 pub mod engine;

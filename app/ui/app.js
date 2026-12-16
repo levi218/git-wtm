@@ -242,11 +242,13 @@ function repoPage() {
         h('th', { class: 'num opt' }, 'Shared ', explain('Files it shares with the base checkout. They take no extra space.', 'tip-below')),
         h('th', { class: 'num' }, 'Last used'), h('th', null, h('span', { class: 'sr' }, 'Actions')))),
       h('tbody', null, r.worktrees.map(w => row(w))))
-      : h('p', { class: 'empty' }, 'No worktrees. Claude Code makes one with claude --worktree, or use New worktree.'),
+      : h('p', { class: 'empty' }, 'No worktrees. Claude Code makes one with claude --worktree, wtm codex <name> starts Codex in one, or use New worktree.'),
     r.strays?.length > 0 && strays(r),
     bases(r),
   ];
 }
+
+const CREATORS = { claude: 'Claude', codex: 'Codex', 'codex-app': 'Codex app' };
 
 /** Busy rows show a spinner and what is going on. */
 const doing = text => h('span', { class: 'doing quiet' }, icon('spinner'), text);
@@ -257,7 +259,7 @@ function row(w) {
     h('td', { class: 'name' }, w.name,
       w.pinned && h('span', { class: 'pinned', role: 'img', 'aria-label': 'pinned', 'data-tip': 'Pinned: never deleted automatically' }, icon('pin')),
       w.branch && h('div', { class: 'quiet small' }, w.branch)),
-    h('td', { class: 'opt' }, w.creator === 'claude' ? 'Claude' : 'You'),
+    h('td', { class: 'opt' }, CREATORS[w.creator] || 'You'),
     h('td', { class: 'num' }, size(w.exclusive)),
     h('td', { class: 'num quiet opt' }, size(w.shared)),
     h('td', { class: 'num' }, age(w.last_activity)),
@@ -420,7 +422,7 @@ async function machinePage() {
     ['evict_grace_minutes', 'Recently used (minutes)', 'A worktree used this recently is never deleted to make space.'],
     ['Cleanup', null],
     ['idle_hours', 'Idle limit (hours)', 'Unpinned worktrees nobody used for this long are deleted. A repo can set its own.'],
-    ['session_grace_minutes', 'After a Claude session ends (minutes)', 'A worktree Claude Code made is deleted this long after its session ends, unless someone worked in it after that.'],
+    ['session_grace_minutes', 'After an agent session ends (minutes)', 'A worktree Claude Code or wtm codex made is deleted this long after its session ends, unless someone worked in it after that.'],
     ['trash_days', 'Keep the archive (days)', 'Uncommitted work from deleted worktrees is kept this long, then deleted for good.'],
     ['While you’re away', `Some work slows the machine down or takes the Dev Drive offline for a moment, so ${APP} waits until you’re away from the computer.`],
     ['away_minutes', 'Away after (minutes)', 'You count as away once this computer has had no keyboard or mouse input for this long. It is checked about once a minute.'],

@@ -31,12 +31,13 @@ built, in seconds, at little disk cost, and cleans up after it.
   merged or that sat idle, keeping uncommitted work in an archive for 14 days, and keeps each repo
   within a space limit.
 - **Claude Code integration.** Hooks make `claude --worktree <name>` get its worktree from wtm.
+- **Codex.** `wtm codex <name>` starts the Codex CLI in a ready-built worktree; in the Codex app, `wtm codex --setup` as the setup script fills each new worktree from a base checkout.
 
 ## Requirements
 
 - Windows 11
 - [Git for Windows](https://git-scm.com/download/win)
-- [Claude Code](https://claude.com/claude-code), for the agent integration (wtm's own commands work without it)
+- [Claude Code](https://claude.com/claude-code) or [Codex](https://developers.openai.com/codex), for the agent integration (wtm's own commands work without them)
 
 ## Install
 
@@ -58,6 +59,7 @@ More in [Installation and updates](docs/Installation-and-updates.md).
 
 ```powershell
 claude --worktree fix-login   # Claude Code asks wtm for the worktree
+wtm codex fix-login           # Codex starts in a worktree wtm made
 wtm create fix-login          # or make one yourself; prints its path
 wtm status                    # repos, base checkouts, worktrees and what each really costs
 wtm pin fix-login             # never remove it automatically
@@ -72,6 +74,7 @@ Add `--json` for scripts. All commands: [Commands](docs/Commands.md).
 The [docs](docs/) have the details:
 
 - [Cleanup rules](docs/Cleanup-rules.md): what is removed and when, space limits, the archive
+- [Codex](docs/Codex.md): starting Codex in a wtm worktree
 - [Build output](docs/Build-output.md): what a base checkout carries, .NET tips
 - [Dev Drive](docs/Dev-Drive.md): shrinking and growing the drive
 - [Virus scanners](docs/Virus-scanners.md): when cloning is slow
