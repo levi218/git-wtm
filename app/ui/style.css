@@ -132,6 +132,10 @@ progress.full::-webkit-progress-value { background: var(--bad); }
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-weight: 500; color: var(--quiet); font-size: 12.5px; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th.num { text-align: right; }
+th button.sort { font: inherit; color: inherit; background: none; border: 0; border-radius: 4px; padding: 0 2px; margin: 0 -2px; gap: 3px; }
+th button.sort:hover, th button.sort.on { color: var(--ink); }
+th button.sort:focus-visible { outline: 2px solid var(--accent); }
+th button.sort .arrow:empty { display: none; }
 td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.name { overflow-wrap: anywhere; min-width: 130px; }
 td.acts { text-align: right; padding-top: 3px; padding-bottom: 3px; white-space: nowrap; padding-right: 0; }

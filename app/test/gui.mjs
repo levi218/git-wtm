@@ -157,6 +157,23 @@ try {
     fs.writeFileSync(path.join(status().repos[0].worktrees.find(w => w.name === 'dark-mode').path, 'theme.bin'), Buffer.alloc(40 << 20, 7));
     wtm('status'); await js(`call('measure').then(refresh)`);
   });
+  await step('sort the worktrees', async () => {
+    const list = `[...document.querySelectorAll('tr[data-name]')].map(r => r.dataset.name).join(' ')`;
+    const order = want => until(`order ${want}`, `${list} === ${JSON.stringify(want)}`, 5000);
+    const made = await js(list), abc = made.split(' ').sort().join(' ');
+    const big = made.split(' ').filter(n => n !== 'dark-mode');
+    await until('sizes', `${row('dark-mode')}?.innerText.includes('MB')`);
+    await click('Sort by worktree'); await order(abc);
+    assert.equal(await js(`(t => t.querySelector('button').getAttribute('aria-label') + ' ' + t.querySelector('.arrow').textContent)(document.querySelector('th[aria-sort="ascending"]'))`), 'Sort by worktree ↑');
+    await click('Sort by worktree'); await order(abc.split(' ').reverse().join(' '));
+    await click('Sort by worktree'); await order(made);
+    await click('Sort by own size'); await until('the largest first', `${list}.startsWith('dark-mode ')`, 5000);
+    await shot('07h-sorted');
+    await js('location.reload()'); await until('the choice is kept', `${list}.startsWith('dark-mode ') && document.querySelector('th[aria-sort="descending"] button')?.getAttribute('aria-label') === 'Sort by own size'`);
+    assert(big.length === made.split(' ').length - 1);
+    await click('Sort by own size'); await until('the smallest first', `${list}.endsWith(' dark-mode')`, 5000);
+    await click('Sort by own size'); await order(made);
+  });
   await step('pin', async () => {
     await click('Pin faster-search'); await until('pinned mark', `!!${row('faster-search')}.querySelector('.pinned')`); await sleep(300); await shot('07-repo');
     assert(status().repos[0].worktrees.find(w => w.name === 'faster-search').pinned);
