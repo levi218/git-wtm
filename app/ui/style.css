@@ -142,6 +142,8 @@ td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-ali
 td.name { overflow-wrap: anywhere; min-width: 130px; }
 td.acts { text-align: right; padding-top: 3px; padding-bottom: 3px; white-space: nowrap; padding-right: 0; }
 td.acts button.icon { margin-left: 2px; }
+/* Same height as an icon button (16px icon + 6px padding + 1px border, each side), so the text lines up with the row. */
+td.acts .doing { min-height: 30px; }
 td.st-cell { width: 24px; }
 .pinned { display: inline-flex; margin-left: 6px; color: var(--accent); vertical-align: -2px; }
 .pinned .ic { width: 14px; height: 14px; display: block; }
