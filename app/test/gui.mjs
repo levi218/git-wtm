@@ -83,6 +83,9 @@ fs.mkdirSync(path.join(src, 'src', 'Shop.Part00', 'bin'), { recursive: true });
 fs.writeFileSync(path.join(src, 'src', 'Shop.Part00', 'bin', 'Shop.Part00.dll'), Buffer.alloc(3 << 20, 1));
 git(src, 'worktree', 'add', '-q', '-b', 'feature/checkout', path.join(tmp, 'src', 'shop-checkout'));
 fs.writeFileSync(path.join(tmp, 'src', 'shop-checkout', 'notes.txt'), 'not committed\n');
+// An old repo: a branch whose commit is gone, as happens after years of gc. git fsck fails on it,
+// and setup repairs the copy on its own.
+fs.writeFileSync(path.join(src, '.git', 'refs', 'heads', 'old-experiment'), '1234567890123456789012345678901234567890\n');
 const before = git(src, 'status', '--porcelain') + fs.readFileSync(path.join(src, '.git', 'config'), 'utf8');
 fs.writeFileSync(path.join(home, 'config.toml'), `disk_file = '${disk}'\ngc_interval_seconds = 5\n`);
 
@@ -144,6 +147,14 @@ try {
     const sideOff = `[...document.querySelectorAll('#side button')].every(b => b.disabled)`;
     assert(await js(sideOff), 'the side bar is locked while setup runs');
     await has('Finish to keep this setup', 400000); await shot('06-done');
+    // The repair shows as its own row right below the copy, and says what it dropped.
+    const rows = await js(`[...document.querySelectorAll('.steps > li')].map(li => [li.className, li.innerText])`);
+    const at = rows.findIndex(([c]) => c.includes('sub'));
+    assert(at > 0 && rows[at - 1][1].startsWith('Copy the repo'), `the repair row is below the copy: ${JSON.stringify(rows)}`);
+    assert.match(rows[at][1], /Repair git’s data in the copy|Repair git's data in the copy/); assert.match(rows[at][1], /dropped old-experiment/);
+    assert.match(rows[at][0], /done/);
+    await js(`document.querySelectorAll('.steps > li')[${at}].scrollIntoView({ block: 'center' })`); await sleep(300); await shot('06b-repair');
+    await js(`document.querySelector('#main').scrollTop = 0`);
     assert(await js(sideOff), 'the side bar stays locked until Finish or Undo');
     assert(fs.existsSync(env.WTM_CLAUDE_SETTINGS), 'hooks are installed');
     assert.equal(git(src, 'status', '--porcelain') + fs.readFileSync(path.join(src, '.git', 'config'), 'utf8'), before, 'the original folder is unchanged');
