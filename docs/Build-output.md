@@ -23,5 +23,9 @@ Things to know:
 - **Breakpoints.** Debug symbols in cloned build output name the base checkout's folder until a project is
   rebuilt, unless the repo sets `PathMap`. The wizard suggests, but never commits,
   `<Deterministic>true</Deterministic>` and `<PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>` in `Directory.Build.props`.
+- **Package cache.** Keep NuGet's package cache on the Dev Drive, or every build copies package files in
+  full; see [Dev Drive](Dev-Drive.md#package-caches).
+- **A failed build.** When a base checkout's build fails, it is used anyway; the app marks it and
+  `wtm status` says so, since new worktrees then start with incomplete build output.
 - **Node reuse.** The Claude Code hooks set `MSBUILDDISABLENODEREUSE=1`, so MSBuild doesn't leave processes
   behind that hold files in a worktree.
