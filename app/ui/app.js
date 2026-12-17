@@ -307,19 +307,54 @@ function repoPage() {
         h('span', null, r.fits != null && r.fits < 100 && h('span', { class: 'quiet' }, `room for about ${plural(r.fits, 'more worktree')} · `), `${size(r.exclusive)} of ${size(r.quota)} used`)),
       h('progress', { max: r.quota, value: r.exclusive, class: r.exclusive > .9 * r.quota && 'full', 'aria-label': 'Worktree space limit used' })),
     r.worktrees.length ? h('table', null,
-      h('thead', null, h('tr', null, h('th', null, 'Worktree'), h('th', { class: 'opt' }, 'Created by'),
-        h('th', { class: 'num' }, 'Own size ', explain('What deleting it would free: the files it doesn’t share with the base checkout.', 'tip-below')),
-        h('th', { class: 'num opt' }, 'Shared ', explain('Files it shares with the base checkout. They take no extra space.', 'tip-below')),
-        h('th', { class: 'num' }, 'Last used'),
+      h('thead', null, h('tr', null, sortable('name', 'Worktree'), sortable('creator', 'Created by', 'opt'),
+        sortable('exclusive', 'Own size', 'num', explain('What deleting it would free: the files it doesn’t share with the base checkout.', 'tip-below')),
+        sortable('shared', 'Shared', 'num opt', explain('Files it shares with the base checkout. They take no extra space.', 'tip-below')),
+        sortable('last', 'Last used', 'num'),
         h('th', null, 'Status ', explain('Whether it is still in use: an agent session that hasn’t ended, a program running in it, uncommitted changes, commits that aren’t pushed or an open pull request. '
           + `Safe to delete means none of these. Deleting archives uncommitted work and keeps branches with commits either way. Pull requests are looked up with the GitHub CLI (gh) or, for Azure DevOps, the Azure CLI (az), if it is signed in.`, 'tip-below tip-end')),
         h('th', null, h('span', { class: 'sr' }, 'Actions')))),
-      h('tbody', null, r.worktrees.map(w => row(w))))
+      h('tbody', null, sorted(r.worktrees).map(w => row(w))))
       : h('p', { class: 'empty' }, 'No worktrees. Claude Code makes one with claude --worktree, or use New worktree.'),
     r.strays?.length > 0 && strays(r),
     gitNote(r),
     bases(r),
   ];
+}
+
+// ---- sorting the worktree list; the choice is kept for all repos ----
+
+/** How to sort by each column, and which way it goes first: names A to Z, sizes and times largest first. */
+const SORTS = {
+  name: [w => w.name.toLowerCase(), false],
+  creator: [w => (w.creator === 'claude' ? 'Claude' : 'You'), false],
+  exclusive: [w => w.exclusive ?? -1, true],
+  shared: [w => w.shared ?? -1, true],
+  last: [w => w.last_activity ?? 0, true],
+};
+let sortBy = (() => { try { const v = JSON.parse(localStorage.getItem('worktree-sort')); return SORTS[v?.key] ? v : null; } catch { return null; } })();
+
+/** Without a choice, the order they were made in. Ties keep that order too. */
+function sorted(list) {
+  if (!sortBy) return list;
+  const [get] = SORTS[sortBy.key], dir = sortBy.desc ? -1 : 1;
+  return list.map((w, i) => [w, i]).sort(([a, i], [b, j]) => {
+    const x = get(a), y = get(b);
+    return (x < y ? -dir : x > y ? dir : 0) || i - j;
+  }).map(([w]) => w);
+}
+
+/** A click sorts by the column, a second turns it round, a third goes back to the order they were made in. */
+function sortable(key, label, cls, extra) {
+  const on = sortBy?.key === key, first = SORTS[key][1];
+  const next = () => {
+    sortBy = !on ? { key, desc: first } : sortBy.desc === first ? { key, desc: !first } : null;
+    if (sortBy) localStorage.setItem('worktree-sort', JSON.stringify(sortBy)); else localStorage.removeItem('worktree-sort');
+    drawMain();
+  };
+  return h('th', { class: cls, 'aria-sort': on ? (sortBy.desc ? 'descending' : 'ascending') : 'none' },
+    h('button', { type: 'button', class: 'sort' + (on ? ' on' : ''), onclick: next, 'aria-label': `Sort by ${label.toLowerCase()}` },
+      label, h('span', { class: 'arrow', 'aria-hidden': 'true' }, on ? (sortBy.desc ? '↓' : '↑') : '')), extra && ' ', extra);
 }
 
 /** When git can't or didn't clean up the repo's object store. */
@@ -790,7 +825,7 @@ function wizardPage() {
 }
 
 const checks = i => h('ul', { class: 'steps' }, i.checks.map(c => h('li', null, state(c.level), h('div', null, c.name, h('div', { class: 'quiet small' }, named(c.detail))))));
-const stepList = (steps, cmds) => h('ol', { class: 'steps' }, steps.map((s, n) => h('li', { class: cmds ? null : s.state }, cmds ? h('span', { class: 'quiet n' }, n + 1) : state(s.state),
+const stepList = (steps, cmds) => h('ol', { class: 'steps' }, steps.map((s, n) => h('li', { class: cmds ? null : [s.state, s.sub && 'sub'].filter(Boolean).join(' ') }, cmds ? h('span', { class: 'quiet n' }, n + 1) : state(s.state),
   h('div', null, named(s.title), s.admin && h('span', { class: 'admin' }, icon('shield'), 'asks for admin rights'),
     cmds ? h('pre', null, s.commands.join('\n')) : s.detail && s.state !== 'failed' && h('div', { class: 'quiet small' }, named(s.detail))))));
 

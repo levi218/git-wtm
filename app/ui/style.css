@@ -138,6 +138,10 @@ progress.full::-webkit-progress-value { background: var(--bad); }
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-weight: 500; color: var(--quiet); font-size: 12.5px; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th.num { text-align: right; }
+th button.sort { font: inherit; color: inherit; background: none; border: 0; border-radius: 4px; padding: 0 2px; margin: 0 -2px; gap: 3px; }
+th button.sort:hover, th button.sort.on { color: var(--ink); }
+th button.sort:focus-visible { outline: 2px solid var(--accent); }
+th button.sort .arrow:empty { display: none; }
 td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.name { overflow-wrap: anywhere; min-width: 130px; }
 td.acts { text-align: right; padding-top: 3px; padding-bottom: 3px; white-space: nowrap; padding-right: 0; }
@@ -187,6 +191,7 @@ section h3 { margin: 22px 0 6px; }
 .steps { list-style: none; margin: 0; padding: 0; max-width: 800px; }
 .steps > li { padding: 10px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 30px 1fr; gap: 8px; }
 .steps > li.running { animation: pulse 1.6s ease-in-out infinite; }
+.steps > li.sub { padding-left: 38px; border-top: 0; font-size: 13px; }
 .steps .n { text-align: right; padding-right: 6px; font-variant-numeric: tabular-nums; }
 .steps pre { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 "Cascadia Mono", Consolas, monospace; color: var(--quiet); }
 .st { display: inline-flex; padding-top: 1px; }
