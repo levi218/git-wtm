@@ -206,6 +206,24 @@ pub fn stale_eol(dir: &Path) -> Result<Vec<String>> {
     }).collect())
 }
 
+/// Lock files left in a git folder by a maintenance or gc run that died, or that came along when the
+/// folder was copied. While one is there git skips its own cleanup, and packs pile up.
+pub const CLEANUP_LOCKS: [&str; 2] = ["objects/maintenance.lock", "gc.pid"];
+
+/// The cleanup locks in `git_dir` older than an hour, with their age in days.
+pub fn stale_locks(git_dir: &Path) -> Vec<(String, u64)> {
+    CLEANUP_LOCKS.iter().filter_map(|l| {
+        let age = std::fs::metadata(git_dir.join(l)).ok()?.modified().ok()?.elapsed().ok()?.as_secs();
+        (age >= 3600).then(|| (l.to_string(), age / 86400))
+    }).collect()
+}
+
+/// What to say about `stale_locks`.
+pub fn locks_text(git_dir: &Path, locks: &[(String, u64)]) -> String {
+    let list: Vec<String> = locks.iter().map(|(l, d)| format!("{} ({})", git_dir.join(l.replace('/', "\\")).display(), if *d == 0 { "today".into() } else { format!("{d} days old") })).collect();
+    format!("a stale lock keeps git from cleaning up its object store: {}. Delete it if no git command is running there", list.join(", "))
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GitWorktree {
     pub path: PathBuf,

@@ -19,6 +19,7 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::Storage::Vhd::*;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 const FSCTL_LOCK_VOLUME: u32 = 0x0009_0018;
 const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
@@ -60,6 +61,7 @@ pub fn install_elevated(file: &Path, letter: char, at_boot: bool, user: &str) ->
     std::fs::create_dir_all(&dir)?;
     let exe = dir.join("wtm-helper.exe");
     std::fs::copy(std::env::current_exe()?, &exe)?;
+    windowless(&exe)?;
     let x = |s: String| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
     let args = format!("elevated --result \"{}\" compact --file \"{}\" --letter {letter}{}", result_file(letter).display(), file.display(), if at_boot { " --at-boot" } else { "" });
     let xml = format!(
@@ -76,6 +78,27 @@ pub fn install_elevated(file: &Path, letter: char, at_boot: bool, user: &str) ->
     let r = schtasks(&["/create", "/f", "/tn", &task_name(letter), "/xml", &f.to_string_lossy()]);
     let _ = std::fs::remove_file(&f);
     r.map(|_| ())
+}
+
+/// Mark the helper as a windowed program. The task runs it in the user's session, where Windows
+/// would open a console window for a console program. The helper prints nothing; it writes its
+/// result to a file.
+fn windowless(exe: &Path) -> Result<()> {
+    const GUI: u16 = 2;
+    const CONSOLE: u16 = 3;
+    let mut b = std::fs::read(exe)?;
+    let pe = b.get(0x3c..0x40).map(|s| u32::from_le_bytes(s.try_into().unwrap()) as usize).context("not a program file")?;
+    ensure!(b.get(pe..pe + 4) == Some(&b"PE\0\0"[..]), "not a program file");
+    // The subsystem field sits 68 bytes into the optional header, which follows the 20-byte COFF header.
+    let at = pe + 4 + 20 + 68;
+    let field = b.get_mut(at..at + 2).context("not a program file")?;
+    match u16::from_le_bytes([field[0], field[1]]) {
+        GUI => return Ok(()),
+        CONSOLE => field.copy_from_slice(&GUI.to_le_bytes()),
+        s => bail!("unexpected program subsystem {s}"),
+    }
+    std::fs::write(exe, b)?;
+    Ok(())
 }
 
 pub fn uninstall_elevated(letter: char) -> Result<()> {
@@ -155,6 +178,36 @@ pub(crate) fn reattach(file: &Path, letter: char, at_boot: bool) -> Result<()> {
 
 // ---- runs as the user ----
 
+/// Only one wtm takes a drive offline at a time. Two daemons can manage the same drive with
+/// settings of their own (another WTM_HOME, a test run, one left over from an earlier version);
+/// without this, one took the drive away from under the other while both compacted.
+pub(crate) struct DriveTurn(HANDLE);
+impl Drop for DriveTurn {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+/// Fails at once if another wtm is compacting or resizing the drive. Released on drop, by the same thread.
+pub(crate) fn drive_turn(letter: char) -> Result<DriveTurn> {
+    let name: Vec<u16> = format!(r"Local\wtm-offline-{}", letter.to_ascii_uppercase()).encode_utf16().chain(Some(0)).collect();
+    let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if h.is_null() {
+        return Err(cow::os_err("create the drive lock"));
+    }
+    // WAIT_ABANDONED: the one that held it ended without letting go; the turn is ours now.
+    match unsafe { WaitForSingleObject(h, 0) } {
+        WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(DriveTurn(h)),
+        _ => {
+            unsafe { CloseHandle(h) };
+            bail!("another wtm is compacting or resizing {letter}: already; try again when it is done")
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DriveStatus {
     pub file: PathBuf,
@@ -229,6 +282,10 @@ fn zero_spare(s: &DriveStatus, root: &Path) -> Result<()> {
 
 /// Start the task and wait for its result.
 fn run_helper(letter: char) -> Result<Compacted> {
+    // The task starts no second copy while one runs, so the result would never come.
+    if let Some(p) = procs::named("wtm-helper.exe").first() {
+        bail!("the compacting helper still runs from an earlier attempt (process {}); try again when it has ended", p.pid);
+    }
     let out = result_file(letter);
     let stamp = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
     let old = stamp(&out);
@@ -250,6 +307,7 @@ fn run_helper(letter: char) -> Result<Compacted> {
 pub fn compact(eng: &Engine) -> Result<Compacted> {
     let s = status(eng)?.context("wtm doesn't manage the disk file of this drive")?;
     ensure!(s.can_compact, "compacting isn't enabled; run: wtm drive enable-compact (asks for admin rights once)");
+    let _turn = drive_turn(s.letter)?;
     let root = PathBuf::from(format!("{}:\\", s.letter));
     let users = procs::inside(&procs::working_dirs(), &root);
     ensure!(users.is_empty(), "{} is in use by {}", root.display(), users.iter().map(|p| format!("{} ({})", p.name, p.pid)).collect::<Vec<_>>().join(", "));
@@ -303,6 +361,7 @@ pub fn resize(eng: &Engine, size_gb: u64) -> Result<DriveStatus> {
             need as f64 / (1u64 << 30) as f64, s.host_free as f64 / (1u64 << 30) as f64);
     }
     // Windows may have to detach the disk for a moment, so keep work off it meanwhile.
+    let _turn = drive_turn(s.letter)?;
     let _hold = eng.take_offline()?;
     stop_fsmonitors(eng)?;
     drive::resize(&s.file, s.letter, size_gb)?;
@@ -340,4 +399,29 @@ pub fn auto(eng: &Engine, user_away: bool) -> Result<()> {
     }
     std::fs::write(note, "")?;
     compact(eng).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn subsystem(p: &Path) -> u16 {
+        let b = std::fs::read(p).unwrap();
+        let pe = u32::from_le_bytes(b[0x3c..0x40].try_into().unwrap()) as usize;
+        u16::from_le_bytes(b[pe + 92..pe + 94].try_into().unwrap())
+    }
+
+    #[test]
+    fn helper_gets_no_console() {
+        let dir = std::env::temp_dir().join(format!("wtm-windowless-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("helper.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        assert_eq!(subsystem(&exe), 3);
+        windowless(&exe).unwrap();
+        assert_eq!(subsystem(&exe), 2);
+        windowless(&exe).unwrap();
+        assert_eq!(subsystem(&exe), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

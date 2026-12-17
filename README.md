@@ -27,9 +27,9 @@ built, in seconds, at little disk cost, and cleans up after it.
   build output your main checkout has (`bin`, `obj`, `node_modules`, …).
 - **Block clones.** Each new worktree is a ReFS block clone of a base checkout: unchanged files share
   their disk space, and the build output is already there.
-- **Housekeeping.** A background process removes worktrees whose session ended, whose branch is
-  merged or that sat idle, keeping uncommitted work in an archive for 14 days, and keeps each repo
-  within a space limit.
+- **Housekeeping.** A background process removes worktrees whose branch is merged or that sat idle
+  (and, if you turn it on, those whose Claude session ended), keeping uncommitted work in an archive
+  for 14 days, and keeps each repo within a space limit.
 - **Claude Code integration.** Hooks make `claude --worktree <name>` get its worktree from wtm.
 
 ## Requirements
@@ -75,6 +75,7 @@ The [docs](docs/) have the details:
 - [Build output](docs/Build-output.md): what a base checkout carries, .NET tips
 - [Dev Drive](docs/Dev-Drive.md): shrinking and growing the drive
 - [Virus scanners](docs/Virus-scanners.md): when cloning is slow
+- [Benchmark](docs/Benchmark.md): space and build times on a real .NET repo
 
 ## Building from source
 

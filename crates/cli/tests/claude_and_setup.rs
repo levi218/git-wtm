@@ -19,6 +19,7 @@ fn path_of(o: &std::process::Output) -> PathBuf {
 #[test]
 fn hook_create_remove() {
     let e = Env::new("hooks");
+    e.ok(&["config", "remove_after_session", "true"]);
     e.stop(); // The hook has to start the daemon itself, and still return: the daemon must not keep its pipes open.
     let t = Instant::now();
     let w = path_of(&e.hook("create", payload("WorktreeCreate", &e.repo, json!({ "name": "bold-oak-a3f2" }))));
@@ -37,6 +38,7 @@ fn hook_create_remove() {
 #[test]
 fn session_end_lets_gc_collect() {
     let e = Env::new("session");
+    e.ok(&["config", "remove_after_session", "true"]);
     let w = path_of(&e.hook("create", payload("WorktreeCreate", &e.repo, json!({ "name": "s" }))));
     let mine = e.create(&["mine"]);
     let end = |why: &str, cwd: &Path| assert!(e.hook("session-end", payload("SessionEnd", cwd, json!({ "reason": why }))).status.success());
@@ -56,8 +58,28 @@ fn session_end_lets_gc_collect() {
 }
 
 #[test]
+fn by_default_a_worktree_outlives_its_session() {
+    let e = Env::new("keep");
+    assert_eq!(e.ok(&["config", "remove_after_session"]), "false");
+    let w = path_of(&e.hook("create", payload("WorktreeCreate", &e.repo, json!({ "name": "s" }))));
+    assert!(e.worktrees()[0]["session_ended"].is_null());
+    assert!(e.hook("session-end", payload("SessionEnd", &w, json!({ "reason": "prompt_input_exit" }))).status.success());
+    // Claude Code asks for the worktree to go when it exits.
+    let o = e.hook("remove", payload("WorktreeRemove", &e.repo, json!({ "worktree_path": w })));
+    assert!(o.status.success() && w.exists(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(e.worktrees()[0]["session_ended"].is_i64());
+    e.hours_later(3.0);
+    e.ok(&["gc"]);
+    assert!(w.exists(), "the session's end alone doesn't remove it");
+    e.hours_later(51.0);
+    e.ok(&["gc"]);
+    assert!(!w.exists(), "the idle limit still applies");
+}
+
+#[test]
 fn a_resumed_session_keeps_its_worktree() {
     let e = Env::new("resumed");
+    e.ok(&["config", "remove_after_session", "true"]);
     let p = payload("WorktreeCreate", &e.repo, json!({ "name": "s" }));
     let w = path_of(&e.hook("create", p.clone()));
     e.hook("session-end", payload("SessionEnd", &w, json!({ "reason": "other" })));
@@ -137,6 +159,10 @@ fn messy_source(e: &Env) -> PathBuf {
     write(base.join("side/extra.txt"), "side extra");
     write(src.join("src/m2/f2.txt"), "uncommitted");
     write(src.join("todo.txt"), "untracked");
+    // Left by a git maintenance run that died long ago.
+    let lock = src.join(".git/objects/maintenance.lock");
+    write(lock.clone(), "");
+    std::fs::File::options().write(true).open(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(5 * 86400)).unwrap();
     src
 }
 fn fingerprint(d: &Path) -> Vec<(PathBuf, Vec<u8>)> {
@@ -159,6 +185,7 @@ fn setup_then_undo_then_resume_then_finalize() {
     dry.push("--dry-run");
     let out = e.ok(&dry);
     assert!(out.contains("Make the base checkout of release/2.0") && out.contains("Bring along"), "{out}");
+    assert!(out.contains("stale lock") && out.contains("maintenance.lock (5 days old)"), "{out}");
     assert!(out.contains("Quota for its worktrees: 10 GB (suggested"), "{out}");
     assert!(e.ok(&[&dry[..], &["--quota-gb", "90000"]].concat()).contains("more than the"), "a quota the drive can't hold gets a warning");
     let dest = e.dir.join("shop");
@@ -168,6 +195,7 @@ fn setup_then_undo_then_resume_then_finalize() {
     println!("{}", e.ok(&[&args[..], &["--quota-gb", "12.5"]].concat()));
     assert_eq!(e.json(&["repo", "list"])[0]["repo"]["settings"]["quota_gb"], json!(12.5));
     assert_eq!(std::fs::read_to_string(dest.join("src/m2/f2.txt")).unwrap(), "uncommitted");
+    assert!(!dest.join(".git/objects/maintenance.lock").exists(), "the copy is made without the stale lock");
     assert!(git(&dest, &["stash", "list"]).contains("stash@{0}"));
     let w = e.worktrees();
     let wp = PathBuf::from(w.iter().find(|w| w["name"] == "side").unwrap()["path"].as_str().unwrap());

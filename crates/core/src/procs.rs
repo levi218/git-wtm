@@ -39,6 +39,14 @@ pub fn working_dirs() -> Vec<(Proc, PathBuf)> {
     v
 }
 
+/// Running processes with this file name, case ignored.
+pub fn named(name: &str) -> Vec<Proc> {
+    let mut s = System::new();
+    s.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    s.processes().iter().filter(|(_, p)| p.name().to_string_lossy().eq_ignore_ascii_case(name))
+        .map(|(pid, p)| Proc { pid: pid.as_u32(), name: p.name().to_string_lossy().into_owned() }).collect()
+}
+
 pub fn inside(dirs: &[(Proc, PathBuf)], root: &Path) -> Vec<Proc> {
     let m: BTreeMap<u32, Proc> = dirs.iter().filter(|(_, d)| is_inside(d, root)).map(|(p, _)| (p.pid, p.clone())).collect();
     m.into_values().collect()
