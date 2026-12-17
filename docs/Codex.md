@@ -17,9 +17,9 @@ wtm codex fix-login --branch my-branch   # check out a branch of your own instea
   Codex app uses), starting at the main branch.
 - While Codex runs, the app shows the worktree as made by **Codex**, with its session open, and the
   cleanup never removes it.
-- When Codex exits, for whatever reason, wtm records the end of the session. The worktree is then removed
-  after the same grace period as a Claude Code worktree (`session_grace_minutes`, an hour by default),
-  unless someone works in it after that. See [Cleanup rules](Cleanup-rules.md).
+- When Codex exits, for whatever reason, wtm records the end of the session. As with a Claude Code
+  worktree, it stays until it is idle, merged or deleted; with `remove_after_session` on, it is removed
+  `session_grace_minutes` (an hour by default) after that, unless someone works in it after that. See [Cleanup rules](Cleanup-rules.md).
 - `wtm codex <name>` with a name that exists goes back to that worktree and opens a new session in it.
 
 wtm looks for `codex.exe`, `codex.cmd` or `codex.bat` on PATH (npm installs `codex.cmd`), and in

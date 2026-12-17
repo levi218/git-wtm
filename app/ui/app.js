@@ -51,6 +51,8 @@ const ICONS = {
   activity: ['M3 12h4l3-8 4 16 3-8h4'],
   cog: ['M19.03 10.43L21.72 10.73L21.72 13.27L19.03 13.57L18.08 15.86L19.77 17.97L17.97 19.77L15.86 18.08L13.57 19.03L13.27 21.72L10.73 21.72L10.43 19.03L8.14 18.08L6.03 19.77L4.23 17.97L5.92 15.86L4.97 13.57L2.28 13.27L2.28 10.73L4.97 10.43L5.92 8.14L4.23 6.03L6.03 4.23L8.14 5.92L10.43 4.97L10.73 2.28L13.27 2.28L13.57 4.97L15.86 5.92L17.97 4.23L19.77 6.03L18.08 8.14z', 'M12 15a3 3 0 1 0 0-6a3 3 0 0 0 0 6z'],
   x: ['M6 6l12 12', 'M18 6L6 18'],
+  session: ['M5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 4v-4A1.5 1.5 0 0 1 4 14.5v-9A1.5 1.5 0 0 1 5.5 4z'],
+  sessionEnded: ['M5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 4v-4A1.5 1.5 0 0 1 4 14.5v-9A1.5 1.5 0 0 1 5.5 4z', 'M9 10h6'],
 };
 const SVG = 'http://www.w3.org/2000/svg';
 function icon(name, cls) {
@@ -128,7 +130,9 @@ async function refresh() {
   if (view.page === 'repo' || view.page === 'trash') drawMain();
 }
 
-function go(v) { view = v; drawSide(); drawMain(); $('main').focus(); }
+/** From Start until Finish or Undo, the setup's page is the only one: leaving it would lose Finish and Undo. */
+const locked = () => wiz?.step === 'run';
+function go(v) { if (locked() && v.page !== 'wizard') return; view = v; drawSide(); drawMain(); $('main').focus(); }
 
 // ---- the bar at the top: how full the Dev Drive is ----
 
@@ -143,22 +147,42 @@ function usageBar(total, parts, label) {
   }
   return bar;
 }
-const key = (cls, name, n, short) => h('span', { class: 'key' }, h('i', { class: 'dot ' + cls }), short ? [h('span', { class: 'long' }, name), h('span', { class: 'short' }, short)] : name, ' ', h('b', null, size(n)));
+const key = (cls, name, n, short, tip) => h('span', { class: 'key' + (tip ? ' tip-below' : ''), 'data-tip': tip, tabindex: tip ? '0' : null },
+  h('i', { class: 'dot ' + cls }), short ? [h('span', { class: 'long' }, name), h('span', { class: 'short' }, short)] : name, ' ', h('b', null, size(n)));
+
+/** Used space that is in none of the measured parts. */
+const rest = b => Math.max(0, (S.total || 0) - (S.free || 0) - S.exclusive - b.packages - b.git - b.checkouts - b.bases - (b.metadata || 0));
+
+/** What takes the Dev Drive, as [class, name, bytes, short name, explanation]. Until the parts are
+ *  measured, everything but worktrees is one part. */
+function driveParts() {
+  const used = (S.total || 0) - (S.free || 0), b = S.breakdown;
+  const wt = ['wt', 'Worktrees', S.exclusive, null, 'What deleting every worktree would free: the files they changed or rebuilt. Files they share with a base checkout count there.'];
+  if (!b) return [wt, ['other', 'Base checkouts and other data', Math.max(0, used - S.exclusive), 'Other', 'Not split up yet: the parts are measured in the background, a minute or so after the app starts.']];
+  const meta = b.metadata || 0, other = rest(b);
+  const away = b.caches.filter(c => !c.on_drive);
+  return [wt,
+    ['base', 'Base checkouts', b.bases, 'Bases', 'The ready-built checkouts worktrees are cloned from, and their ready-made clones: what they don’t share with the main checkout.'],
+    ['repo', 'Repos', b.checkouts + b.git, null, `The repos themselves: main checkouts ${size(b.checkouts)}, git data ${size(b.git)}.`],
+    ...(b.caches.length ? [['pkg', 'NuGet cache', b.packages, 'NuGet', away.length ? `Not on the Dev Drive: ${away.map(c => c.folder).join(', ')}. Builds copy package files from there in full. Settings can move it.`
+      : 'NuGet’s package cache on the Dev Drive. Build output clones its files, so they take space only once.']] : []),
+    ['other', 'Other', other + meta, null, `File system metadata ${size(meta)}: ReFS’s own bookkeeping, about 1 GB per copy of a tree of 200,000 files, even when the copy shares its data. `
+      + `The rest, ${size(other)}: the archive, worktrees not managed by ${APP}, sizes not measured yet, and other files.`]];
+}
 
 function drawTop() {
   const setUp = !S.offline && S.root;
-  const used = (S.total || 0) - (S.free || 0), other = Math.max(0, used - S.exclusive);
+  const used = (S.total || 0) - (S.free || 0), parts = driveParts();
   $('top').replaceChildren(h('div', null, h('div', { class: 'top-row' },
       h('div', { class: 'brand' }, h('img', { src: 'icon.png', alt: '' }), h('span', null, APP)),
       setUp && !S.error ? h('div', { class: 'drive' },
         h('div', { class: 'drive-words' }, h('span', null, 'Dev Drive'), h('span', { class: 'quiet' }, `${size(used)} of ${size(S.total)} used`)),
-        usageBar(S.total, [['wt', S.exclusive], ['other', other]], `${size(used)} of ${size(S.total)} used`),
-        h('div', { class: 'legend' }, key('wt', 'Worktrees', S.exclusive), key('other', 'Base checkouts and other data', other, 'Other'), key('free', 'Free', S.free)))
-        : h('div', { class: 'drive' }),
-      setUp && h('button', { onclick: cleanUp, 'data-tip': 'Delete the worktrees the cleanup rules would delete now. You see the list first.', class: 'tip-below tip-end' }, icon('sweep'), 'Clean up')),
+        usageBar(S.total, parts.map(p => [p[0], p[2]]), `${size(used)} of ${size(S.total)} used: ` + parts.map(p => `${p[1]} ${size(p[2])}`).join(', ')),
+        h('div', { class: 'legend' }, parts.map(p => key(...p)), key('free', 'Free', S.free)))
+        : h('div', { class: 'drive' })),
     S.error && setUp && h('p', { class: 'alert error' }, icon('error'), named(S.error)),
     S.offline && h('p', { class: 'alert error' }, icon('error'), named(S.error)),
-    S.alerts.filter(a => !strayAlert(a)).map(a => h('p', { class: 'alert' }, icon('warn'), named(a))),
+    S.alerts.filter(a => !strayAlert(a) && !lockAlert(a)).map(a => h('p', { class: 'alert' }, icon('warn'), named(a))),
     U?.latest && h('p', { class: 'update' }, icon('info'), `${APP} ${U.latest.version} is available. `,
       h('button', { class: 'main', disabled: U.installing, onclick: installUpdate }, U.installing ? 'Updating…' : 'Update and restart'))));
 }
@@ -171,6 +195,15 @@ async function installUpdate() {
   await refresh(); if (view.page === 'machine') drawMain();
 }
 
+/** One way to free space: what it is or what is wrong, and its button on the right. */
+function actionRow(title, text, button, warn) {
+  return h('div', { class: 'action' + (warn ? ' warn' : '') },
+    h('div', { class: 'action-text' }, h('div', { class: 'action-title' }, warn && icon('warn'), title), h('div', { class: 'quiet small' }, text)), button);
+}
+/** Run the cleanup rules now instead of waiting for the background loop. */
+const idleRow = () => actionRow('Idle worktrees',
+  'Delete the worktrees the cleanup rules would delete now: idle, merged, with a finished Claude session, or over a space limit. You see the list first.',
+  h('button', { onclick: cleanUp }, icon('delete'), 'Delete idle worktrees'));
 const cleanUp = act(async () => {
   const p = await call('gc', { dry_run: true });
   if (!p.planned.length) return toast(['Nothing to delete.', ...p.alerts].join('\n'), p.alerts.length ? 'warn' : 'info');
@@ -183,15 +216,16 @@ const cleanUp = act(async () => {
 
 function drawSide() {
   if (view.page === 'repo' && !S.repos.some(r => r.repo.id === view.id)) view.id = S.repos[0]?.repo.id ?? null;
-  const item = (v, on, ...k) => h('button', { onclick: () => go(v), 'aria-current': on ? 'true' : null }, ...k);
+  const off = locked();
+  const item = (v, on, ...k) => h('button', { onclick: () => go(v), disabled: off, 'aria-current': on ? 'true' : null }, ...k);
   const n = S.trash.length;
   $('side').replaceChildren(
     ...S.repos.map(r => item({ page: 'repo', id: r.repo.id }, ['repo', 'settings'].includes(view.page) && view.id === r.repo.id,
       h('span', { class: 'repo' }, h('span', null, r.repo.name), r.strays?.length > 0 && strayMark(r), h('span', { class: 'quiet num' }, size(r.exclusive))))),
-    h('button', { class: 'add', onclick: startWizard, 'aria-label': 'Add repo', 'data-tip': 'Add repo' }, icon('plus')),
+    h('button', { class: 'add', onclick: startWizard, disabled: off, 'aria-label': 'Add repo', 'data-tip': 'Add repo' }, icon('plus')),
     h('div', { class: 'push' }),
     item({ page: 'activity' }, view.page === 'activity', icon('activity'), 'Activity'),
-    h('button', { onclick: () => go({ page: 'trash' }), 'aria-current': view.page === 'trash' ? 'true' : null, 'aria-label': `Archive (${n})` },
+    h('button', { onclick: () => go({ page: 'trash' }), disabled: off, 'aria-current': view.page === 'trash' ? 'true' : null, 'aria-label': `Archive (${n})` },
       icon('archive'), 'Archive', n > 0 && h('span', { class: 'badge' }, String(n))),
     item({ page: 'machine' }, view.page === 'machine', icon('cog'), 'Settings'));
 }
@@ -202,13 +236,44 @@ function strayMark(r) {
   const text = `${plural(n, 'worktree')} not managed by ${APP}${known.length ? ` (${size(bytes)})` : ''}. ${n === 1 ? 'It is a full checkout and is' : 'They are full checkouts and are'} never deleted automatically.`;
   return h('span', { class: 'stray-mark tip-below tip-start', role: 'img', 'aria-label': text, 'data-tip': text }, icon('warn'));
 }
+/** Lets git clean up the repo's object store: stale locks first, then it merges its packs. */
+function gitButton(repo) {
+  const busy = working.has('git' + repo.id);
+  return h('button', { class: 'tip-end', disabled: busy, onclick: gitMaintenance(repo),
+    'data-tip': 'Deletes stale lock files that stop git’s own cleanup, if no git command runs in the repo, then runs git maintenance: '
+      + 'packs loose objects and merges small packs. It needs room for the packs it merges, and refuses to go below the free space the drive keeps.' },
+    icon(busy ? 'spinner' : 'sweep'), busy ? 'Cleaning up…' : 'Clean up git data');
+}
+/** A repo whose git data needs cleaning up, as a row with its button; null when it doesn't. */
+function gitRow(r, named) {
+  const packs = packsOf(r.repo.id), locks = r.git_locks || [];
+  if (!locks.length && !(packs > 100)) return null;
+  const text = (locks.length ? `A stale ${locks.join(' and ')} in .git stops git from cleaning up its object store.`
+    : `git has ${packs} pack files, so it hasn’t cleaned up in a while.`) + ' The repo takes more space and git gets slower.';
+  return actionRow(named ? `${r.repo.name}: git data needs cleaning up` : 'Git data needs cleaning up', text, gitButton(r.repo), true);
+}
+const gitMaintenance = repo => act(async () => {
+  toast(`git is cleaning up ${repo.name}…`, 'busy');
+  const t = await during('git' + repo.id, '', () => call('git_maintenance', { repo: repo.id }));
+  const locks = t.locks.length ? `Deleted the stale ${t.locks.join(' and ')}. ` : '';
+  toast(`${locks}${repo.name}: ${plural(t.packs_before ?? 0, 'pack file')} (${size(t.bytes_before)}) are now ${t.packs_after ?? 0} (${size(t.bytes_after)}).`);
+});
+
+/** Pack files of a repo, from the last measurement of the drive. */
+const packsOf = id => S.breakdown?.repos.find(x => x.id === id)?.packs;
+
 /** The daemon's alert about those worktrees, which the repo list shows instead. */
 const strayAlert = a => /worktrees? that wtm didn't make/.test(a);
+/** The daemon's alert about a stale git lock, which Settings shows instead, with its button. */
+const lockAlert = a => /a stale lock keeps git from cleaning up/.test(a);
 
+let drawn = 0;
 function drawMain() {
   const pages = { repo: repoPage, activity: activityPage, trash: trashPage, machine: machinePage, settings: settingsPage, wizard: wizardPage };
-  const m = $('main'), y = m.scrollTop;
-  Promise.resolve(pages[view.page]()).then(c => { m.replaceChildren(...[c].flat(9).filter(x => x != null && x !== false)); m.scrollTop = y; }, e => m.replaceChildren(h('p', { class: 'msg error' }, named(e))));
+  const m = $('main'), y = m.scrollTop, n = ++drawn;
+  // Some pages load first. One that is slow to load must not cover the page clicked after it.
+  const put = (...c) => { if (n === drawn) m.replaceChildren(...c); };
+  Promise.resolve(pages[view.page]()).then(c => { put(...[c].flat(9).filter(x => x != null && x !== false)); if (n === drawn) m.scrollTop = y; }, e => put(h('p', { class: 'msg error' }, named(e))));
 }
 
 // ---- repo ----
@@ -244,11 +309,18 @@ function repoPage() {
       h('tbody', null, r.worktrees.map(w => row(w))))
       : h('p', { class: 'empty' }, 'No worktrees. Claude Code makes one with claude --worktree, wtm codex <name> starts Codex in one, or use New worktree.'),
     r.strays?.length > 0 && strays(r),
+    gitNote(r),
     bases(r),
   ];
 }
 
 const CREATORS = { claude: 'Claude', codex: 'Codex' };
+
+/** When git can't or didn't clean up the repo's object store. */
+function gitNote(r) {
+  const row = gitRow(r);
+  return row && h('div', { class: 'actions' }, row);
+}
 
 /** Busy rows show a spinner and what is going on. */
 const doing = text => h('span', { class: 'doing quiet' }, icon('spinner'), text);
@@ -257,6 +329,7 @@ function row(w) {
   const busy = working.get(w.id) || (w.state !== 'active' ? w.state + '…' : null);
   return h('tr', { 'data-name': w.name },
     h('td', { class: 'name' }, w.name,
+      sessionMark(w),
       w.pinned && h('span', { class: 'pinned', role: 'img', 'aria-label': 'pinned', 'data-tip': 'Pinned: never deleted automatically' }, icon('pin')),
       w.branch && h('div', { class: 'quiet small' }, w.branch)),
     h('td', { class: 'opt' }, CREATORS[w.creator] || 'You'),
@@ -269,6 +342,18 @@ function row(w) {
       w.pinned ? ib('unpin', `Unpin ${w.name}`, act(() => call('pin', { id: w.id, on: false })), { tip: 'Unpin, so it can be deleted automatically again' })
         : ib('pin', `Pin ${w.name}`, act(() => call('pin', { id: w.id, on: true })), { tip: 'Pin: never delete it automatically' }),
       ib('delete', `Delete ${w.name}`, removeWorktree(w), { tip: 'Delete (uncommitted work is archived)', cls: 'bad tip-end' })]));
+}
+
+/** Whether the Claude Code session that made a worktree is still going. */
+function sessionMark(w) {
+  if (!w.session && w.session_ended == null) return null;
+  const live = w.session_ended == null;
+  const who = CREATORS[w.creator] || 'Agent';
+  const tip = live ? `${who} session running`
+    : `${who} session ended ${ago(w.session_ended)}. ` + (C?.remove_after_session
+      ? `Deleted ${plural(C.session_grace_minutes, 'minute')} after it ended, unless it is pinned or someone works in it.`
+      : 'It stays until it is idle, merged or deleted.');
+  return h('span', { class: 'session tip-start' + (live ? ' live' : ''), role: 'img', 'aria-label': tip, 'data-tip': tip }, icon(live ? 'session' : 'sessionEnded'));
 }
 
 /** Worktrees git has for the repo that wtm didn't make. */
@@ -304,7 +389,8 @@ function bases(r) {
       const busy = working.get('g' + g.id);
       return h('tr', null,
         h('td', { class: 'name' }, g.branch), h('td', { class: 'path quiet' }, g.commit.slice(0, 10)),
-        h('td', { class: 'quiet' }, g.state === 'building' ? doing('building…') : `built ${ago(g.created)}`),
+        h('td', { class: g.note ? 'warning' : 'quiet' }, g.state === 'building' ? doing('building…') : `built ${ago(g.created)}`,
+          g.note && h('span', null, ', but its build failed ', explain('New worktrees start with the build output it has, which may be incomplete. ' + named(g.note.split('\n')[0]), 'tip-end'))),
         h('td', { class: g.behind ? 'warning' : 'quiet' }, g.behind == null ? '' : g.behind ? `${plural(g.behind, 'commit')} behind` : 'up to date'),
         h('td', { class: 'acts' }, ib('refresh', `Refresh ${g.branch}`, refreshGolden(repo, g), { busy: !!busy, disabled: g.state !== 'ready',
           tip: 'Rebuild it at the newest commit of ' + g.branch, cls: 'tip-end' })));
@@ -422,7 +508,8 @@ async function machinePage() {
     ['evict_grace_minutes', 'Recently used (minutes)', 'A worktree used this recently is never deleted to make space.'],
     ['Cleanup', null],
     ['idle_hours', 'Idle limit (hours)', 'Unpinned worktrees nobody used for this long are deleted. A repo can set its own.'],
-    ['session_grace_minutes', 'After an agent session ends (minutes)', 'A worktree Claude Code or wtm codex made is deleted this long after its session ends, unless someone worked in it after that.'],
+    ['remove_after_session', 'Delete when an agent session ends', `Off: a worktree Claude Code or wtm codex made stays after its session ends, even when Claude Code asks to remove it on exit, until it is idle, merged or deleted. On: it is deleted once the session has ended for the time below, unless someone worked in it after that.`, 'bool'],
+    ['session_grace_minutes', 'After an agent session ends (minutes)', 'With the setting above on, how long a worktree Claude Code or wtm codex made is kept after its session ends.'],
     ['trash_days', 'Keep the archive (days)', 'Uncommitted work from deleted worktrees is kept this long, then deleted for good.'],
     ['While you’re away', `Some work slows the machine down or takes the Dev Drive offline for a moment, so ${APP} waits until you’re away from the computer.`],
     ['away_minutes', 'Away after (minutes)', 'You count as away once this computer has had no keyboard or mouse input for this long. It is checked about once a minute.'],
@@ -433,13 +520,15 @@ async function machinePage() {
     ['spare_worktrees', 'Ready-made worktrees', 'Clones of each base checkout kept ready, so a new worktree takes seconds. Each costs a little space. 0 turns it off.'],
     ['clone_threads', 'Clone threads', '0 picks one per processor. With a slow virus scanner more can help; wtm bench measures it.']];
   const fields = keys.filter(k => k[2]);
-  const f = Object.fromEntries(fields.map(([k]) => [k, number(c[k])]));
+  const f = Object.fromEntries(fields.map(([k, , , kind]) => [k, kind === 'bool' ? h('input', { type: 'checkbox', checked: !!c[k] }) : number(c[k])]));
+  const valueOf = k => f[k].type === 'checkbox' ? f[k].checked : numberOf(f[k]) ?? c[k];
   return [h('div', { class: 'head' }, h('div', null, h('h1', null, 'Settings'), c.root && h('p', { class: 'quiet path' }, c.root))),
     h('form', { onsubmit: async e => {
       e.preventDefault();
-      try { await call('set_config', { config: { ...c, ...Object.fromEntries(fields.map(([k]) => [k, numberOf(f[k]) ?? c[k]])) } }); C = null; toast('Saved.'); } catch (x) { fail(x); }
+      try { await call('set_config', { config: { ...c, ...Object.fromEntries(fields.map(([k]) => [k, valueOf(k)])) } }); C = null; toast('Saved.'); } catch (x) { fail(x); }
       refresh();
     } }, h('div', { class: 'form' }, keys.map(([k, l, t]) => t ? field(l, f[k], t) : group(k, l))), h('div', { class: 'buttons' }, h('button', { class: 'main' }, 'Save'))),
+    spaceSection(),
     driveSection(c, d),
     start != null && h('section', null, h('h2', null, 'Start with Windows'),
       h('p', { class: 'quiet' }, start ? `On. ${APP} starts in the tray when you sign in and keeps the cleanup going.` : 'Off. Cleanup runs only after the app or Claude Code was used.'),
@@ -460,14 +549,72 @@ async function machinePage() {
       h('div', { class: 'buttons' }, h('button', { onclick: async () => { try { await invoke('hooks', { install: !on }); } catch (e) { fail(e); } drawMain(); } }, on ? 'Uninstall hooks' : 'Install hooks')))];
 }
 
+/** What takes the space, the package cache, and giving back space that copies of package files take. */
+function spaceSection() {
+  const b = S.breakdown;
+  if (!S.total) return null;
+  const git = S.repos.map(r => gitRow(r, true)).filter(Boolean);
+  if (!b) return h('section', null, h('h2', null, 'What uses the Dev Drive'),
+    h('p', { class: 'quiet' }, 'Not measured yet: that happens in the background, a minute or so after the app starts.'),
+    h('h3', null, 'Free up space'), h('div', { class: 'actions' }, git, idleRow()));
+  const rows = [
+    ['wt', 'Worktrees', S.exclusive, 'Files the worktrees changed or rebuilt.'],
+    ['base', 'Base checkouts', b.bases, 'And their ready-made clones: what they don’t share with the main checkout.'],
+    ['repo', 'Main checkouts', b.checkouts, 'The repos’ own folders, build output included.'],
+    ['repo', 'Git data', b.git, 'The repos’ .git folders.'],
+    ...(b.caches.length ? [['pkg', 'NuGet package cache', b.packages, b.caches.some(c => c.on_drive) ? 'On the Dev Drive.' : 'Not on the Dev Drive, so it takes no space here, but each build copies package files in full.']] : []),
+    ['other', 'File system metadata', b.metadata || 0, 'ReFS’s own bookkeeping: about 1 GB per copy of a tree of 200,000 files, even when the copy shares all its data.'],
+    ['other', 'Other', rest(b), `The archive, worktrees not managed by ${APP}, sizes not measured yet, and other files.`]];
+  const away = b.caches.filter(c => !c.on_drive), on = b.caches.filter(c => c.on_drive);
+  const measuring = working.has('measure');
+  return h('section', null, h('div', { class: 'section-head' }, h('h2', null, 'What uses the Dev Drive'),
+      h('span', { class: 'quiet small' }, measuring ? 'Measuring…' : `Measured ${ago(b.measured)}`),
+      ib('refresh', 'Measure now', measureNow, { busy: measuring, tip: 'Measure again. Reads every file of the main and base checkouts, so it can take a while.', cls: 'tip-end' })),
+    h('p', { class: 'quiet small' }, 'A block several of these share counts once, for the first of them in this list after the worktrees.'),
+    h('table', null, h('tbody', null, rows.map(([cls, name, n, why]) => h('tr', null,
+      h('td', { class: 'name' }, h('i', { class: 'dot ' + cls }), ' ', name), h('td', { class: 'num' }, size(n)), h('td', { class: 'quiet small' }, why))))),
+    h('h3', null, 'Free up space'),
+    h('div', { class: 'actions' },
+      git,
+      away.map(c => actionRow(`NuGet cache of ${c.repos.join(', ')} is on another drive`,
+        `It’s at ${c.folder}, so each build copies the package files it uses in full instead of cloning them. Moving it writes a NuGet.Config at the root of the Dev Drive, `
+        + 'which affects only builds on that drive, and copies in the packages the repos use.',
+        h('button', { disabled: working.has('pkg'), onclick: movePackages }, icon(working.has('pkg') ? 'spinner' : 'fetch'), 'Move to the Dev Drive'), true)),
+      on.length > 0 && actionRow('Package files in build output',
+        'Output built before the cache was on the Dev Drive holds full copies of package files. This makes them share the cache’s blocks; contents and times stay the same.',
+        h('button', { disabled: working.has('relink'), onclick: relink }, icon(working.has('relink') ? 'spinner' : 'sweep'), 'Share package files')),
+      idleRow()));
+}
+const measureNow = act(async () => { working.set('measure', 1); drawMain(); try { await call('measure'); } finally { working.delete('measure'); } });
+const movePackages = act(async () => {
+  working.set('pkg', 1); drawMain(); toast('Moving the NuGet cache…', 'busy');
+  try {
+    const m = await call('packages_move');
+    toast([`NuGet now keeps packages in ${m.folder}; ${plural(m.packages, 'package')} (${size(m.bytes)}) copied in. Use “Share package files” for output built before.`, ...m.notes].join('\n'), m.notes.length ? 'warn' : 'ok');
+  } finally { working.delete('pkg'); }
+});
+const relink = act(async () => {
+  working.set('relink', 1); drawMain();
+  try {
+    toast('Looking for copies of package files…', 'busy');
+    const p = await call('relink', { dry_run: true, worktrees: false });
+    if (!p.files) return toast('Every package file in the build output already shares its blocks with the cache.', 'info');
+    if (!await ask(`Share ${plural(p.files, 'file')}?`, `${size(p.bytes)} of build output in the main and base checkouts is the same as files in the package cache. `
+      + 'Each is replaced with a clone of the cache file, with the same contents and times. Files in use are left alone.', 'Share')) return toast('Nothing changed.', 'info');
+    toast('Sharing package files…', 'busy');
+    const r = await call('relink', { dry_run: false, worktrees: false });
+    toast(`${plural(r.files, 'file')} (${size(r.bytes)}) now share their blocks with the cache.` + (r.skipped ? ` ${r.skipped} were in use and stay as they are.` : ''));
+  } finally { working.delete('relink'); }
+});
+
 /** How full the Dev Drive is, its disk file, and making it bigger or the file smaller. */
 function driveSection(c, d) {
   if (!c.root || !S.total) return null;
-  const used = S.total - S.free;
+  const used = S.total - S.free, parts = driveParts();
   const head = [h('h2', null, `Dev Drive ${c.root.slice(0, 2)}`),
     h('div', { class: 'gauge' },
       h('div', { class: 'gauge-words' }, h('span', null, `${size(used)} of ${size(S.total)} used`), h('span', { class: 'quiet' }, `${size(S.free)} free`)),
-      usageBar(S.total, [['wt', S.exclusive], ['other', Math.max(0, used - S.exclusive)]], `${size(used)} of ${size(S.total)} used`))];
+      usageBar(S.total, parts.map(p => [p[0], p[2]]), `${size(used)} of ${size(S.total)} used`))];
   if (!d) return h('section', null, head, h('p', { class: 'quiet' }, `${APP} didn’t create this drive, so it can’t change its size. Windows can: Settings, System, Storage, Disks & volumes.`));
   const fixed = d.file_bytes + 2 ** 30 >= d.size_bytes;
   const now = Math.floor(d.size_bytes / 2 ** 30), want = number(working.get('size') ?? now + 50, { min: String(now + 1), step: '1', id: 'f-New-size-GB-' });
@@ -568,7 +715,9 @@ async function trashPage() {
 // ---- wizard ----
 
 function startWizard() { wiz = { step: 'pick' }; go({ page: 'wizard' }); }
-const wizardGo = o => { Object.assign(wiz, o); if (view.page === 'wizard') drawMain(); };
+// Finish and Undo end the setup; what still comes in for it after that has nowhere to go.
+// The side bar is redrawn because it is locked while the setup runs.
+const wizardGo = o => { if (!wiz) return; Object.assign(wiz, o); drawSide(); if (view.page === 'wizard') drawMain(); };
 const tryTo = (busy, fn) => async () => { wizardGo({ busy, error: null }); try { await fn(); } catch (e) { wizardGo({ error: String(e) }); } wizardGo({ busy: null }); };
 
 async function inspectFolder(path) {
@@ -582,12 +731,12 @@ async function inspectFolder(path) {
     const pick = here || most(ours.filter(x => x.dev_drive)) || most(ours);
     const host = most(v.volumes.filter(x => x.fs !== 'ReFS'));
     const need = Math.ceil((i.git_bytes + 2 * i.tree_bytes) / 2 ** 30 * 1.5) + 20;
-    wizardGo({ step: 'plan', i, c, v, o: { newDrive: !c.root && !pick, root: c.root || (pick ? `${pick.letter}:\\wt` : ''), custom: c.root || null, file: `${host?.letter ?? 'C'}:\\wtm.vhdx`, size: Math.max(60, need), letter: v.letters.includes('W') ? 'W' : v.letters[0] ?? '', fixed: false, goldens: new Set(), migrate: new Set(), quota: '', main: '', idle: c.idle_hours, hooks: true } });
+    wizardGo({ step: 'plan', i, c, v, o: { newDrive: !c.root && !pick, root: c.root || (pick ? `${pick.letter}:\\wt` : ''), custom: c.root || null, file: `${host?.letter ?? 'C'}:\\wtm.vhdx`, size: Math.max(60, need), letter: v.letters.includes('W') ? 'W' : v.letters[0] ?? '', fixed: false, goldens: new Set(), migrate: new Set(), quota: '', main: '', idle: c.idle_hours, hooks: true, packages: true } });
   })();
 }
 function choices() {
   const { i, o } = wiz;
-  return { source: i.path, drive: o.newDrive ? { file: o.file, size_gb: Number(o.size), letter: o.letter.toUpperCase(), fixed: o.fixed } : null, root: o.newDrive ? `${o.letter.toUpperCase()}:\\wt` : o.root, dest: null, goldens: [...o.goldens], migrate: [...o.migrate], quota_gb: o.quota === '' ? null : Number(o.quota), idle_hours: Number(o.idle), install_hooks: o.hooks, main: o.main || null, settings: null };
+  return { source: i.path, drive: o.newDrive ? { file: o.file, size_gb: Number(o.size), letter: o.letter.toUpperCase(), fixed: o.fixed } : null, root: o.newDrive ? `${o.letter.toUpperCase()}:\\wt` : o.root, dest: null, goldens: [...o.goldens], migrate: [...o.migrate], quota_gb: o.quota === '' ? null : Number(o.quota), idle_hours: Number(o.idle), install_hooks: o.hooks, main: o.main || null, settings: null, packages: o.packages };
 }
 
 function wizardPage() {
@@ -615,6 +764,12 @@ const checks = i => h('ul', { class: 'steps' }, i.checks.map(c => h('li', null, 
 const stepList = (steps, cmds) => h('ol', { class: 'steps' }, steps.map((s, n) => h('li', { class: cmds ? null : s.state }, cmds ? h('span', { class: 'quiet n' }, n + 1) : state(s.state),
   h('div', null, named(s.title), s.admin && h('span', { class: 'admin' }, icon('shield'), 'asks for admin rights'),
     cmds ? h('pre', null, s.commands.join('\n')) : s.detail && s.state !== 'failed' && h('div', { class: 'quiet small' }, named(s.detail))))));
+
+/** The repo's NuGet cache is on another drive than the one picked. */
+function packagesAway() {
+  const { i, o } = wiz, letter = (o.newDrive ? o.letter : o.root[0] || '').toUpperCase();
+  return !!i.packages && !!letter && i.packages[0].toUpperCase() !== letter;
+}
 
 function options() {
   const { i, o, c, v } = wiz;
@@ -675,6 +830,9 @@ function options() {
     i.worktrees.length > 0 && [h('span', { class: 'k' }, 'Bring along worktrees'), h('div', { class: 'checks' }, i.worktrees.map(w => toggle(o.migrate, w.path, `${w.path}${w.dirty ? ' (has changes)' : ''}`)), h('p', { class: 'hint' }, 'They are copied. The originals stay.'))],
     some && field('Main solution or project', main, 'Optional. Pick the one you build most, and new worktrees don’t have to compile it again. It is built once now; if that fails, setup goes on. Either way worktrees start with the build output this folder has.'),
     field('Worktree space limit (GB)', quota, advice), field('Idle limit (hours)', num('idle'), 'Unpinned worktrees nobody used for this long are deleted; uncommitted work is archived first.'),
+    packagesAway() && h('div', { class: 'wide' }, flag('packages', 'Put the NuGet package cache on the Dev Drive'),
+      h('p', { class: 'hint' }, `It is at ${i.packages}, on another drive, so every build copies package files into each project’s output in full. On the Dev Drive they are cloned. `
+        + 'A NuGet.Config at the root of the Dev Drive does it, for builds on that drive only, and the packages this repo uses are copied in.')),
     h('div', { class: 'wide' }, flag('hooks', 'Install the Claude Code hooks'))));
 }
 
@@ -689,10 +847,12 @@ async function runSetup() {
 }
 const finish = rename => tryTo('Finishing…', async () => {
   toast(await call('setup_finalize', { source: wiz.i.path, rename_old: rename }));
-  await refresh(); go({ page: 'repo', id: wiz.i.id });
+  const id = wiz.i.id; wiz = null;
+  await refresh(); go({ page: 'repo', id });
 });
 const undo = tryTo('Undoing…', async () => {
   const r = await call('setup_undo', { source: wiz.i.path });
+  wiz = null;
   toast(['Undone.', ...r].join('\n')); await refresh(); go({ page: 'repo', id: null });
 });
 
