@@ -140,11 +140,16 @@ try {
   });
   await step('wizard: run', async () => {
     await click('Start'); await until('a running step', `!!document.querySelector('.steps .st.running')`, 20000); await sleep(1500); await shot('05-running');
+    // The setup can't be left until Finish or Undo: every button in the side bar is off.
+    const sideOff = `[...document.querySelectorAll('#side button')].every(b => b.disabled)`;
+    assert(await js(sideOff), 'the side bar is locked while setup runs');
     await has('Finish to keep this setup', 400000); await shot('06-done');
+    assert(await js(sideOff), 'the side bar stays locked until Finish or Undo');
     assert(fs.existsSync(env.WTM_CLAUDE_SETTINGS), 'hooks are installed');
     assert.equal(git(src, 'status', '--porcelain') + fs.readFileSync(path.join(src, '.git', 'config'), 'utf8'), before, 'the original folder is unchanged');
   });
-  await step('wizard: finish', async () => { await click('Finish'); await until('the New worktree button', `!!document.querySelector('[aria-label="New worktree"]')`); await has('feature/checkout'); assert.equal(status().repos.length, 1); assert.equal(status().repos[0].repo.settings.quota_gb, 12); });
+  await step('wizard: finish', async () => { await click('Finish'); await until('the New worktree button', `!!document.querySelector('[aria-label="New worktree"]')`);
+    assert(!(await js(`[...document.querySelectorAll('#side button')].some(b => b.disabled)`)), 'Finish unlocks the side bar'); await has('feature/checkout'); assert.equal(status().repos.length, 1); assert.equal(status().repos[0].repo.settings.quota_gb, 12); });
   let dialogShot = false;
   const add = async name => { await click('New worktree'); await fill('#ask', name); if (!dialogShot) { dialogShot = true; await shot('08b-new-worktree'); } await click('Create', 'document.querySelector("dialog")'); await has(`${name} is ready after`, 120000); return js(`document.querySelector('#toast').innerText`); };
   await step('create worktrees', async () => {

@@ -117,7 +117,7 @@ progress.full::-webkit-progress-value { background: var(--bad); }
 #side { width: 230px; flex: none; border-right: 1px solid var(--line); padding: 12px; overflow: hidden auto; display: flex; flex-direction: column; gap: 2px; }
 #side button { text-align: left; border-color: transparent; background: none; width: 100%; padding: 7px 10px; gap: 10px; }
 #side button .ic { color: var(--quiet); }
-#side button:hover { background: var(--soft); }
+#side button:hover:not(:disabled) { background: var(--soft); }
 #side button[aria-current=true] { background: var(--soft); }
 #side .repo { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; min-width: 0; }
 #side .repo span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

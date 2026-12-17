@@ -128,7 +128,9 @@ async function refresh() {
   if (view.page === 'repo' || view.page === 'trash') drawMain();
 }
 
-function go(v) { view = v; drawSide(); drawMain(); $('main').focus(); }
+/** From Start until Finish or Undo, the setup's page is the only one: leaving it would lose Finish and Undo. */
+const locked = () => wiz?.step === 'run';
+function go(v) { if (locked() && v.page !== 'wizard') return; view = v; drawSide(); drawMain(); $('main').focus(); }
 
 // ---- the bar at the top: how full the Dev Drive is ----
 
@@ -212,15 +214,16 @@ const cleanUp = act(async () => {
 
 function drawSide() {
   if (view.page === 'repo' && !S.repos.some(r => r.repo.id === view.id)) view.id = S.repos[0]?.repo.id ?? null;
-  const item = (v, on, ...k) => h('button', { onclick: () => go(v), 'aria-current': on ? 'true' : null }, ...k);
+  const off = locked();
+  const item = (v, on, ...k) => h('button', { onclick: () => go(v), disabled: off, 'aria-current': on ? 'true' : null }, ...k);
   const n = S.trash.length;
   $('side').replaceChildren(
     ...S.repos.map(r => item({ page: 'repo', id: r.repo.id }, ['repo', 'settings'].includes(view.page) && view.id === r.repo.id,
       h('span', { class: 'repo' }, h('span', null, r.repo.name), r.strays?.length > 0 && strayMark(r), h('span', { class: 'quiet num' }, size(r.exclusive))))),
-    h('button', { class: 'add', onclick: startWizard, 'aria-label': 'Add repo', 'data-tip': 'Add repo' }, icon('plus')),
+    h('button', { class: 'add', onclick: startWizard, disabled: off, 'aria-label': 'Add repo', 'data-tip': 'Add repo' }, icon('plus')),
     h('div', { class: 'push' }),
     item({ page: 'activity' }, view.page === 'activity', icon('activity'), 'Activity'),
-    h('button', { onclick: () => go({ page: 'trash' }), 'aria-current': view.page === 'trash' ? 'true' : null, 'aria-label': `Archive (${n})` },
+    h('button', { onclick: () => go({ page: 'trash' }), disabled: off, 'aria-current': view.page === 'trash' ? 'true' : null, 'aria-label': `Archive (${n})` },
       icon('archive'), 'Archive', n > 0 && h('span', { class: 'badge' }, String(n))),
     item({ page: 'machine' }, view.page === 'machine', icon('cog'), 'Settings'));
 }
@@ -262,10 +265,13 @@ const strayAlert = a => /worktrees? that wtm didn't make/.test(a);
 /** The daemon's alert about a stale git lock, which Settings shows instead, with its button. */
 const lockAlert = a => /a stale lock keeps git from cleaning up/.test(a);
 
+let drawn = 0;
 function drawMain() {
   const pages = { repo: repoPage, activity: activityPage, trash: trashPage, machine: machinePage, settings: settingsPage, wizard: wizardPage };
-  const m = $('main'), y = m.scrollTop;
-  Promise.resolve(pages[view.page]()).then(c => { m.replaceChildren(...[c].flat(9).filter(x => x != null && x !== false)); m.scrollTop = y; }, e => m.replaceChildren(h('p', { class: 'msg error' }, named(e))));
+  const m = $('main'), y = m.scrollTop, n = ++drawn;
+  // Some pages load first. One that is slow to load must not cover the page clicked after it.
+  const put = (...c) => { if (n === drawn) m.replaceChildren(...c); };
+  Promise.resolve(pages[view.page]()).then(c => { put(...[c].flat(9).filter(x => x != null && x !== false)); if (n === drawn) m.scrollTop = y; }, e => put(h('p', { class: 'msg error' }, named(e))));
 }
 
 // ---- repo ----
@@ -690,7 +696,9 @@ async function trashPage() {
 // ---- wizard ----
 
 function startWizard() { wiz = { step: 'pick' }; go({ page: 'wizard' }); }
-const wizardGo = o => { Object.assign(wiz, o); if (view.page === 'wizard') drawMain(); };
+// Finish and Undo end the setup; what still comes in for it after that has nowhere to go.
+// The side bar is redrawn because it is locked while the setup runs.
+const wizardGo = o => { if (!wiz) return; Object.assign(wiz, o); drawSide(); if (view.page === 'wizard') drawMain(); };
 const tryTo = (busy, fn) => async () => { wizardGo({ busy, error: null }); try { await fn(); } catch (e) { wizardGo({ error: String(e) }); } wizardGo({ busy: null }); };
 
 async function inspectFolder(path) {
@@ -820,10 +828,12 @@ async function runSetup() {
 }
 const finish = rename => tryTo('Finishing…', async () => {
   toast(await call('setup_finalize', { source: wiz.i.path, rename_old: rename }));
-  await refresh(); go({ page: 'repo', id: wiz.i.id });
+  const id = wiz.i.id; wiz = null;
+  await refresh(); go({ page: 'repo', id });
 });
 const undo = tryTo('Undoing…', async () => {
   const r = await call('setup_undo', { source: wiz.i.path });
+  wiz = null;
   toast(['Undone.', ...r].join('\n')); await refresh(); go({ page: 'repo', id: null });
 });
 
