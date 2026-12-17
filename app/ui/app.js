@@ -179,7 +179,7 @@ function drawTop() {
       setUp && h('button', { onclick: cleanUp, 'data-tip': 'Delete the worktrees the cleanup rules would delete now. You see the list first.', class: 'tip-below tip-end' }, icon('sweep'), 'Clean up')),
     S.error && setUp && h('p', { class: 'alert error' }, icon('error'), named(S.error)),
     S.offline && h('p', { class: 'alert error' }, icon('error'), named(S.error)),
-    S.alerts.filter(a => !strayAlert(a)).map(a => h('p', { class: 'alert' }, icon('warn'), named(a))),
+    S.alerts.filter(a => !strayAlert(a) && !lockAlert(a)).map(a => h('p', { class: 'alert' }, icon('warn'), named(a))),
     U?.latest && h('p', { class: 'update' }, icon('info'), `${APP} ${U.latest.version} is available. `,
       h('button', { class: 'main', disabled: U.installing, onclick: installUpdate }, U.installing ? 'Updating…' : 'Update and restart'))));
 }
@@ -243,6 +243,8 @@ const packsOf = id => S.breakdown?.repos.find(x => x.id === id)?.packs;
 
 /** The daemon's alert about those worktrees, which the repo list shows instead. */
 const strayAlert = a => /worktrees? that wtm didn't make/.test(a);
+/** The daemon's alert about a stale git lock, which Settings shows instead, with its button. */
+const lockAlert = a => /a stale lock keeps git from cleaning up/.test(a);
 
 function drawMain() {
   const pages = { repo: repoPage, activity: activityPage, trash: trashPage, machine: machinePage, settings: settingsPage, wizard: wizardPage };
@@ -512,7 +514,14 @@ async function machinePage() {
 /** What takes the space, the package cache, and giving back space that copies of package files take. */
 function spaceSection() {
   const b = S.breakdown;
-  if (!S.total || !b) return null;
+  if (!S.total) return null;
+  const untidy = S.repos.filter(r => r.git_locks?.length || packsOf(r.repo.id) > 100);
+  const git = untidy.map(r => h('div', { class: 'msg warning' }, icon('warn'), h('div', null, `${r.repo.name}: ` + (r.git_locks?.length
+    ? `a stale ${r.git_locks.join(' and ')} in the repo’s .git folder stops git from cleaning up its object store.`
+    : `git has ${packsOf(r.repo.id)} pack files, so it hasn’t cleaned up in a while.`),
+    h('div', { class: 'buttons' }, gitButton(r.repo)))));
+  if (!b) return h('section', null, h('h2', null, 'What uses the Dev Drive'),
+    h('p', { class: 'quiet' }, 'Not measured yet: that happens in the background, a minute or so after the app starts.'), git);
   const rows = [
     ['wt', 'Worktrees', S.exclusive, 'Files the worktrees changed or rebuilt.'],
     ['base', 'Base checkouts', b.bases, 'And their ready-made clones: what they don’t share with the main checkout.'],
@@ -521,7 +530,6 @@ function spaceSection() {
     ...(b.caches.length ? [['pkg', 'NuGet package cache', b.packages, b.caches.some(c => c.on_drive) ? 'On the Dev Drive.' : 'Not on the Dev Drive, so it takes no space here, but each build copies package files in full.']] : []),
     ['other', 'File system metadata', b.metadata || 0, 'ReFS’s own bookkeeping: about 1 GB per copy of a tree of 200,000 files, even when the copy shares all its data.'],
     ['other', 'Other', rest(b), `The archive, worktrees not managed by ${APP}, sizes not measured yet, and other files.`]];
-  const untidy = S.repos.filter(r => r.git_locks?.length || packsOf(r.repo.id) > 100);
   const away = b.caches.filter(c => !c.on_drive), on = b.caches.filter(c => c.on_drive);
   const measuring = working.has('measure');
   return h('section', null, h('div', { class: 'section-head' }, h('h2', null, 'What uses the Dev Drive'),
@@ -530,10 +538,7 @@ function spaceSection() {
     h('p', { class: 'quiet small' }, 'A block several of these share counts once, for the first of them in this list after the worktrees.'),
     h('table', null, h('tbody', null, rows.map(([cls, name, n, why]) => h('tr', null,
       h('td', { class: 'name' }, h('i', { class: 'dot ' + cls }), ' ', name), h('td', { class: 'num' }, size(n)), h('td', { class: 'quiet small' }, why))))),
-    untidy.map(r => h('div', { class: 'msg warning' }, icon('warn'), h('div', null, `${r.repo.name}: ` + (r.git_locks?.length
-      ? `a stale ${r.git_locks.join(' and ')} in the repo’s .git folder stops git from cleaning up its object store.`
-      : `git has ${packsOf(r.repo.id)} pack files, so it hasn’t cleaned up in a while.`),
-      h('div', { class: 'buttons' }, gitButton(r.repo))))),
+    git,
     away.map(c => h('p', { class: 'msg warning' }, icon('warn'), `The NuGet package cache of ${c.repos.join(', ')} is at ${c.folder}, on another drive. A build copies each package file it uses into every project’s output in full, `
       + 'while from a cache on the Dev Drive it would clone them. Moving it writes a NuGet.Config at the root of the Dev Drive, which affects only builds on that drive, and copies in the packages the repos use.')),
     (away.length > 0 || on.length > 0) && h('div', { class: 'buttons' },
