@@ -61,6 +61,7 @@ pub fn install_elevated(file: &Path, letter: char, at_boot: bool, user: &str) ->
     std::fs::create_dir_all(&dir)?;
     let exe = dir.join("wtm-helper.exe");
     std::fs::copy(std::env::current_exe()?, &exe)?;
+    windowless(&exe)?;
     let x = |s: String| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
     let args = format!("elevated --result \"{}\" compact --file \"{}\" --letter {letter}{}", result_file(letter).display(), file.display(), if at_boot { " --at-boot" } else { "" });
     let xml = format!(
@@ -77,6 +78,27 @@ pub fn install_elevated(file: &Path, letter: char, at_boot: bool, user: &str) ->
     let r = schtasks(&["/create", "/f", "/tn", &task_name(letter), "/xml", &f.to_string_lossy()]);
     let _ = std::fs::remove_file(&f);
     r.map(|_| ())
+}
+
+/// Mark the helper as a windowed program. The task runs it in the user's session, where Windows
+/// would open a console window for a console program. The helper prints nothing; it writes its
+/// result to a file.
+fn windowless(exe: &Path) -> Result<()> {
+    const GUI: u16 = 2;
+    const CONSOLE: u16 = 3;
+    let mut b = std::fs::read(exe)?;
+    let pe = b.get(0x3c..0x40).map(|s| u32::from_le_bytes(s.try_into().unwrap()) as usize).context("not a program file")?;
+    ensure!(b.get(pe..pe + 4) == Some(&b"PE\0\0"[..]), "not a program file");
+    // The subsystem field sits 68 bytes into the optional header, which follows the 20-byte COFF header.
+    let at = pe + 4 + 20 + 68;
+    let field = b.get_mut(at..at + 2).context("not a program file")?;
+    match u16::from_le_bytes([field[0], field[1]]) {
+        GUI => return Ok(()),
+        CONSOLE => field.copy_from_slice(&GUI.to_le_bytes()),
+        s => bail!("unexpected program subsystem {s}"),
+    }
+    std::fs::write(exe, b)?;
+    Ok(())
 }
 
 pub fn uninstall_elevated(letter: char) -> Result<()> {
@@ -377,4 +399,29 @@ pub fn auto(eng: &Engine, user_away: bool) -> Result<()> {
     }
     std::fs::write(note, "")?;
     compact(eng).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn subsystem(p: &Path) -> u16 {
+        let b = std::fs::read(p).unwrap();
+        let pe = u32::from_le_bytes(b[0x3c..0x40].try_into().unwrap()) as usize;
+        u16::from_le_bytes(b[pe + 92..pe + 94].try_into().unwrap())
+    }
+
+    #[test]
+    fn helper_gets_no_console() {
+        let dir = std::env::temp_dir().join(format!("wtm-windowless-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("helper.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        assert_eq!(subsystem(&exe), 3);
+        windowless(&exe).unwrap();
+        assert_eq!(subsystem(&exe), 2);
+        windowless(&exe).unwrap();
+        assert_eq!(subsystem(&exe), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

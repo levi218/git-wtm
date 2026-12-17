@@ -75,6 +75,7 @@ The [docs](docs/) have the details:
 - [Build output](docs/Build-output.md): what a base checkout carries, .NET tips
 - [Dev Drive](docs/Dev-Drive.md): shrinking and growing the drive
 - [Virus scanners](docs/Virus-scanners.md): when cloning is slow
+- [Benchmark](docs/Benchmark.md): space and build times on a real .NET repo
 
 ## Building from source
 
