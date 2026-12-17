@@ -191,8 +191,18 @@ section h3 { margin: 22px 0 6px; }
 .msg > .ic { margin-right: 6px; }
 .msg.error { color: var(--bad); }
 .msg.doing { display: flex; }
-.msg:has(> div) { display: flex; align-items: flex-start; }
-.msg > div > .buttons { margin-top: 8px; }
+
+/* ---- ways to free space: text on the left, its button on the right ---- */
+.actions { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin: 14px 0; }
+h3 + .actions { margin-top: 0; }
+.action { display: flex; align-items: center; gap: 16px; padding: 12px 14px; border-top: 1px solid var(--line); }
+.action:first-child { border-top: none; }
+.action.warn { background: var(--warn-bg); box-shadow: inset 3px 0 var(--warn); }
+.action-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.action-title { font-weight: 500; display: flex; align-items: center; gap: 6px; }
+.action.warn .action-title { color: var(--warn); }
+.action-title .ic { width: 15px; height: 15px; flex: none; }
+.action > button { flex: none; white-space: nowrap; }
 
 /* ---- dialog ---- */
 dialog { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; width: min(460px, 90vw); }

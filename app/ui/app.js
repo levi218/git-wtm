@@ -191,10 +191,15 @@ async function installUpdate() {
   await refresh(); if (view.page === 'machine') drawMain();
 }
 
+/** One way to free space: what it is or what is wrong, and its button on the right. */
+function actionRow(title, text, button, warn) {
+  return h('div', { class: 'action' + (warn ? ' warn' : '') },
+    h('div', { class: 'action-text' }, h('div', { class: 'action-title' }, warn && icon('warn'), title), h('div', { class: 'quiet small' }, text)), button);
+}
 /** Run the cleanup rules now instead of waiting for the background loop. */
-const idleButton = () => h('div', { class: 'buttons' }, h('button', { onclick: cleanUp,
-  'data-tip': 'Delete the worktrees the cleanup rules would delete now: idle, merged, finished Claude sessions, over a space limit. You see the list first.' },
-  icon('delete'), 'Delete idle worktrees'));
+const idleRow = () => actionRow('Idle worktrees',
+  'Delete the worktrees the cleanup rules would delete now: idle, merged, with a finished Claude session, or over a space limit. You see the list first.',
+  h('button', { onclick: cleanUp }, icon('delete'), 'Delete idle worktrees'));
 const cleanUp = act(async () => {
   const p = await call('gc', { dry_run: true });
   if (!p.planned.length) return toast(['Nothing to delete.', ...p.alerts].join('\n'), p.alerts.length ? 'warn' : 'info');
@@ -227,12 +232,20 @@ function strayMark(r) {
   return h('span', { class: 'stray-mark tip-below tip-start', role: 'img', 'aria-label': text, 'data-tip': text }, icon('warn'));
 }
 /** Lets git clean up the repo's object store: stale locks first, then it merges its packs. */
-function gitButton(repo, text = 'Clean up git data') {
+function gitButton(repo) {
   const busy = working.has('git' + repo.id);
   return h('button', { class: 'tip-end', disabled: busy, onclick: gitMaintenance(repo),
     'data-tip': 'Deletes stale lock files that stop git’s own cleanup, if no git command runs in the repo, then runs git maintenance: '
       + 'packs loose objects and merges small packs. It needs room for the packs it merges, and refuses to go below the free space the drive keeps.' },
-    icon(busy ? 'spinner' : 'sweep'), busy ? 'Cleaning up…' : text);
+    icon(busy ? 'spinner' : 'sweep'), busy ? 'Cleaning up…' : 'Clean up git data');
+}
+/** A repo whose git data needs cleaning up, as a row with its button; null when it doesn't. */
+function gitRow(r, named) {
+  const packs = packsOf(r.repo.id), locks = r.git_locks || [];
+  if (!locks.length && !(packs > 100)) return null;
+  const text = (locks.length ? `A stale ${locks.join(' and ')} in .git stops git from cleaning up its object store.`
+    : `git has ${packs} pack files, so it hasn’t cleaned up in a while.`) + ' The repo takes more space and git gets slower.';
+  return actionRow(named ? `${r.repo.name}: git data needs cleaning up` : 'Git data needs cleaning up', text, gitButton(r.repo), true);
 }
 const gitMaintenance = repo => act(async () => {
   toast(`git is cleaning up ${repo.name}…`, 'busy');
@@ -295,11 +308,8 @@ function repoPage() {
 
 /** When git can't or didn't clean up the repo's object store. */
 function gitNote(r) {
-  const packs = packsOf(r.repo.id), locks = r.git_locks || [];
-  if (!locks.length && !(packs > 100)) return null;
-  const why = locks.length ? `A stale ${locks.join(' and ')} in the repo’s .git folder stops git from cleaning up its object store.`
-    : `git has ${packs} pack files for this repo, so it hasn’t cleaned up in a while.`;
-  return h('div', { class: 'msg warning' }, icon('warn'), h('div', null, why + ' The repo then takes more space and git gets slower.', h('div', { class: 'buttons' }, gitButton(r.repo))));
+  const row = gitRow(r);
+  return row && h('div', { class: 'actions' }, row);
 }
 
 /** Busy rows show a spinner and what is going on. */
@@ -518,13 +528,10 @@ async function machinePage() {
 function spaceSection() {
   const b = S.breakdown;
   if (!S.total) return null;
-  const untidy = S.repos.filter(r => r.git_locks?.length || packsOf(r.repo.id) > 100);
-  const git = untidy.map(r => h('div', { class: 'msg warning' }, icon('warn'), h('div', null, `${r.repo.name}: ` + (r.git_locks?.length
-    ? `a stale ${r.git_locks.join(' and ')} in the repo’s .git folder stops git from cleaning up its object store.`
-    : `git has ${packsOf(r.repo.id)} pack files, so it hasn’t cleaned up in a while.`),
-    h('div', { class: 'buttons' }, gitButton(r.repo)))));
+  const git = S.repos.map(r => gitRow(r, true)).filter(Boolean);
   if (!b) return h('section', null, h('h2', null, 'What uses the Dev Drive'),
-    h('p', { class: 'quiet' }, 'Not measured yet: that happens in the background, a minute or so after the app starts.'), idleButton(), git);
+    h('p', { class: 'quiet' }, 'Not measured yet: that happens in the background, a minute or so after the app starts.'),
+    h('h3', null, 'Free up space'), h('div', { class: 'actions' }, git, idleRow()));
   const rows = [
     ['wt', 'Worktrees', S.exclusive, 'Files the worktrees changed or rebuilt.'],
     ['base', 'Base checkouts', b.bases, 'And their ready-made clones: what they don’t share with the main checkout.'],
@@ -541,14 +548,17 @@ function spaceSection() {
     h('p', { class: 'quiet small' }, 'A block several of these share counts once, for the first of them in this list after the worktrees.'),
     h('table', null, h('tbody', null, rows.map(([cls, name, n, why]) => h('tr', null,
       h('td', { class: 'name' }, h('i', { class: 'dot ' + cls }), ' ', name), h('td', { class: 'num' }, size(n)), h('td', { class: 'quiet small' }, why))))),
-    idleButton(),
-    git,
-    away.map(c => h('p', { class: 'msg warning' }, icon('warn'), `The NuGet package cache of ${c.repos.join(', ')} is at ${c.folder}, on another drive. A build copies each package file it uses into every project’s output in full, `
-      + 'while from a cache on the Dev Drive it would clone them. Moving it writes a NuGet.Config at the root of the Dev Drive, which affects only builds on that drive, and copies in the packages the repos use.')),
-    (away.length > 0 || on.length > 0) && h('div', { class: 'buttons' },
-      away.length > 0 && h('button', { disabled: working.has('pkg'), onclick: movePackages }, working.has('pkg') ? icon('spinner') : null, 'Move the NuGet cache to the Dev Drive'),
-      on.length > 0 && h('button', { disabled: working.has('relink'), onclick: relink, class: 'tip-end', 'data-tip': 'Build output made before the cache was on the Dev Drive still holds full copies of package files. This makes them share the cache’s blocks. Contents and times stay the same.' },
-        working.has('relink') ? icon('spinner') : null, 'Share package files in build output')));
+    h('h3', null, 'Free up space'),
+    h('div', { class: 'actions' },
+      git,
+      away.map(c => actionRow(`NuGet cache of ${c.repos.join(', ')} is on another drive`,
+        `It’s at ${c.folder}, so each build copies the package files it uses in full instead of cloning them. Moving it writes a NuGet.Config at the root of the Dev Drive, `
+        + 'which affects only builds on that drive, and copies in the packages the repos use.',
+        h('button', { disabled: working.has('pkg'), onclick: movePackages }, icon(working.has('pkg') ? 'spinner' : 'fetch'), 'Move to the Dev Drive'), true)),
+      on.length > 0 && actionRow('Package files in build output',
+        'Output built before the cache was on the Dev Drive holds full copies of package files. This makes them share the cache’s blocks; contents and times stay the same.',
+        h('button', { disabled: working.has('relink'), onclick: relink }, icon(working.has('relink') ? 'spinner' : 'sweep'), 'Share package files')),
+      idleRow()));
 }
 const measureNow = act(async () => { working.set('measure', 1); drawMain(); try { await call('measure'); } finally { working.delete('measure'); } });
 const movePackages = act(async () => {
