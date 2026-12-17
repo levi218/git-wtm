@@ -1,4 +1,5 @@
 //! Claude Code integration: install the hooks, and answer them.
+use crate::config::Config;
 use crate::cow;
 use crate::engine::{slug, CreateReq};
 use crate::git;
@@ -153,6 +154,14 @@ pub fn handle(event: &str, input: &str) -> Result<Option<String>> {
             let known: Option<Worktree> = ipc::call(&Request::WorktreeFor { path: p.clone() }).unwrap_or(None);
             match known {
                 Some(w) => {
+                    // Claude Code asks for this as its session ends. Unless the setting says so,
+                    // keep the worktree: it is only marked as no longer used by a session.
+                    let c: Config = ipc::call(&Request::GetConfig)?;
+                    if !c.remove_after_session {
+                        ipc::call::<Value>(&Request::SessionEnd { session: None, worktree: Some(w.id) })?;
+                        eprintln!("wtm: kept {} (remove_after_session is off)", w.path.display());
+                        return Ok(None);
+                    }
                     // Claude may still stand in the folder. Then it can't go yet, but marking the
                     // session as ended lets the next GC run collect it.
                     let r: Result<Value> = ipc::call(&Request::Remove { id: w.id, pid: Some(std::process::id()), why: "Claude removed it".into() });

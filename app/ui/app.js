@@ -51,6 +51,8 @@ const ICONS = {
   activity: ['M3 12h4l3-8 4 16 3-8h4'],
   cog: ['M19.03 10.43L21.72 10.73L21.72 13.27L19.03 13.57L18.08 15.86L19.77 17.97L17.97 19.77L15.86 18.08L13.57 19.03L13.27 21.72L10.73 21.72L10.43 19.03L8.14 18.08L6.03 19.77L4.23 17.97L5.92 15.86L4.97 13.57L2.28 13.27L2.28 10.73L4.97 10.43L5.92 8.14L4.23 6.03L6.03 4.23L8.14 5.92L10.43 4.97L10.73 2.28L13.27 2.28L13.57 4.97L15.86 5.92L17.97 4.23L19.77 6.03L18.08 8.14z', 'M12 15a3 3 0 1 0 0-6a3 3 0 0 0 0 6z'],
   x: ['M6 6l12 12', 'M18 6L6 18'],
+  session: ['M5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 4v-4A1.5 1.5 0 0 1 4 14.5v-9A1.5 1.5 0 0 1 5.5 4z'],
+  sessionEnded: ['M5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 4v-4A1.5 1.5 0 0 1 4 14.5v-9A1.5 1.5 0 0 1 5.5 4z', 'M9 10h6'],
 };
 const SVG = 'http://www.w3.org/2000/svg';
 function icon(name, cls) {
@@ -325,6 +327,7 @@ function row(w) {
   const busy = working.get(w.id) || (w.state !== 'active' ? w.state + '…' : null);
   return h('tr', { 'data-name': w.name },
     h('td', { class: 'name' }, w.name,
+      sessionMark(w),
       w.pinned && h('span', { class: 'pinned', role: 'img', 'aria-label': 'pinned', 'data-tip': 'Pinned: never deleted automatically' }, icon('pin')),
       w.branch && h('div', { class: 'quiet small' }, w.branch)),
     h('td', { class: 'opt' }, w.creator === 'claude' ? 'Claude' : 'You'),
@@ -337,6 +340,17 @@ function row(w) {
       w.pinned ? ib('unpin', `Unpin ${w.name}`, act(() => call('pin', { id: w.id, on: false })), { tip: 'Unpin, so it can be deleted automatically again' })
         : ib('pin', `Pin ${w.name}`, act(() => call('pin', { id: w.id, on: true })), { tip: 'Pin: never delete it automatically' }),
       ib('delete', `Delete ${w.name}`, removeWorktree(w), { tip: 'Delete (uncommitted work is archived)', cls: 'bad tip-end' })]));
+}
+
+/** Whether the Claude Code session that made a worktree is still going. */
+function sessionMark(w) {
+  if (!w.session && w.session_ended == null) return null;
+  const live = w.session_ended == null;
+  const tip = live ? 'Claude session running'
+    : `Claude session ended ${ago(w.session_ended)}. ` + (C?.remove_after_session
+      ? `Deleted ${plural(C.session_grace_minutes, 'minute')} after it ended, unless it is pinned or someone works in it.`
+      : 'It stays until it is idle, merged or deleted.');
+  return h('span', { class: 'session tip-start' + (live ? ' live' : ''), role: 'img', 'aria-label': tip, 'data-tip': tip }, icon(live ? 'session' : 'sessionEnded'));
 }
 
 /** Worktrees git has for the repo that wtm didn't make. */
@@ -491,7 +505,8 @@ async function machinePage() {
     ['evict_grace_minutes', 'Recently used (minutes)', 'A worktree used this recently is never deleted to make space.'],
     ['Cleanup', null],
     ['idle_hours', 'Idle limit (hours)', 'Unpinned worktrees nobody used for this long are deleted. A repo can set its own.'],
-    ['session_grace_minutes', 'After a Claude session ends (minutes)', 'A worktree Claude Code made is deleted this long after its session ends, unless someone worked in it after that.'],
+    ['remove_after_session', 'Delete when a Claude session ends', `Off: a worktree Claude Code made stays after its session ends, even when Claude Code asks to remove it on exit, until it is idle, merged or deleted. On: it is deleted once the session has ended for the time below, unless someone worked in it after that.`, 'bool'],
+    ['session_grace_minutes', 'After a Claude session ends (minutes)', 'With the setting above on, how long a worktree Claude Code made is kept after its session ends.'],
     ['trash_days', 'Keep the archive (days)', 'Uncommitted work from deleted worktrees is kept this long, then deleted for good.'],
     ['While you’re away', `Some work slows the machine down or takes the Dev Drive offline for a moment, so ${APP} waits until you’re away from the computer.`],
     ['away_minutes', 'Away after (minutes)', 'You count as away once this computer has had no keyboard or mouse input for this long. It is checked about once a minute.'],
@@ -502,11 +517,12 @@ async function machinePage() {
     ['spare_worktrees', 'Ready-made worktrees', 'Clones of each base checkout kept ready, so a new worktree takes seconds. Each costs a little space. 0 turns it off.'],
     ['clone_threads', 'Clone threads', '0 picks one per processor. With a slow virus scanner more can help; wtm bench measures it.']];
   const fields = keys.filter(k => k[2]);
-  const f = Object.fromEntries(fields.map(([k]) => [k, number(c[k])]));
+  const f = Object.fromEntries(fields.map(([k, , , kind]) => [k, kind === 'bool' ? h('input', { type: 'checkbox', checked: !!c[k] }) : number(c[k])]));
+  const valueOf = k => f[k].type === 'checkbox' ? f[k].checked : numberOf(f[k]) ?? c[k];
   return [h('div', { class: 'head' }, h('div', null, h('h1', null, 'Settings'), c.root && h('p', { class: 'quiet path' }, c.root))),
     h('form', { onsubmit: async e => {
       e.preventDefault();
-      try { await call('set_config', { config: { ...c, ...Object.fromEntries(fields.map(([k]) => [k, numberOf(f[k]) ?? c[k]])) } }); C = null; toast('Saved.'); } catch (x) { fail(x); }
+      try { await call('set_config', { config: { ...c, ...Object.fromEntries(fields.map(([k]) => [k, valueOf(k)])) } }); C = null; toast('Saved.'); } catch (x) { fail(x); }
       refresh();
     } }, h('div', { class: 'form' }, keys.map(([k, l, t]) => t ? field(l, f[k], t) : group(k, l))), h('div', { class: 'buttons' }, h('button', { class: 'main' }, 'Save'))),
     spaceSection(),

@@ -19,6 +19,7 @@ fn path_of(o: &std::process::Output) -> PathBuf {
 #[test]
 fn hook_create_remove() {
     let e = Env::new("hooks");
+    e.ok(&["config", "remove_after_session", "true"]);
     e.stop(); // The hook has to start the daemon itself, and still return: the daemon must not keep its pipes open.
     let t = Instant::now();
     let w = path_of(&e.hook("create", payload("WorktreeCreate", &e.repo, json!({ "name": "bold-oak-a3f2" }))));
@@ -37,6 +38,7 @@ fn hook_create_remove() {
 #[test]
 fn session_end_lets_gc_collect() {
     let e = Env::new("session");
+    e.ok(&["config", "remove_after_session", "true"]);
     let w = path_of(&e.hook("create", payload("WorktreeCreate", &e.repo, json!({ "name": "s" }))));
     let mine = e.create(&["mine"]);
     let end = |why: &str, cwd: &Path| assert!(e.hook("session-end", payload("SessionEnd", cwd, json!({ "reason": why }))).status.success());
@@ -56,8 +58,28 @@ fn session_end_lets_gc_collect() {
 }
 
 #[test]
+fn by_default_a_worktree_outlives_its_session() {
+    let e = Env::new("keep");
+    assert_eq!(e.ok(&["config", "remove_after_session"]), "false");
+    let w = path_of(&e.hook("create", payload("WorktreeCreate", &e.repo, json!({ "name": "s" }))));
+    assert!(e.worktrees()[0]["session_ended"].is_null());
+    assert!(e.hook("session-end", payload("SessionEnd", &w, json!({ "reason": "prompt_input_exit" }))).status.success());
+    // Claude Code asks for the worktree to go when it exits.
+    let o = e.hook("remove", payload("WorktreeRemove", &e.repo, json!({ "worktree_path": w })));
+    assert!(o.status.success() && w.exists(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(e.worktrees()[0]["session_ended"].is_i64());
+    e.hours_later(3.0);
+    e.ok(&["gc"]);
+    assert!(w.exists(), "the session's end alone doesn't remove it");
+    e.hours_later(51.0);
+    e.ok(&["gc"]);
+    assert!(!w.exists(), "the idle limit still applies");
+}
+
+#[test]
 fn a_resumed_session_keeps_its_worktree() {
     let e = Env::new("resumed");
+    e.ok(&["config", "remove_after_session", "true"]);
     let p = payload("WorktreeCreate", &e.repo, json!({ "name": "s" }));
     let w = path_of(&e.hook("create", p.clone()));
     e.hook("session-end", payload("SessionEnd", &w, json!({ "reason": "other" })));

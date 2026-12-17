@@ -162,6 +162,20 @@ try {
     fs.writeFileSync(path.join(status().repos[0].worktrees.find(w => w.name === 'dark-mode').path, 'theme.bin'), Buffer.alloc(40 << 20, 7));
     wtm('status'); await js(`call('measure').then(refresh)`);
   });
+  await step('worktrees from Claude Code show their session', async () => {
+    const hook = (event, v) => { const r = spawnSync(path.join(bin, 'wtm.exe'), ['hook', 'claude', event], { env, input: JSON.stringify(v), encoding: 'utf8' }); if (r.status) throw new Error(`hook ${event}: ${r.stderr}`); return r.stdout.trim(); };
+    const repo = status().repos[0].repo.path;
+    hook('create', { session_id: 's-auth', cwd: repo, name: 'claude-auth', hook_event_name: 'WorktreeCreate' });
+    const docs = hook('create', { session_id: 's-docs', cwd: repo, name: 'claude-docs', hook_event_name: 'WorktreeCreate' });
+    hook('session-end', { session_id: 's-docs', cwd: docs, reason: 'prompt_input_exit', hook_event_name: 'SessionEnd' });
+    await js('refresh()'); await has('claude-auth'); await has('claude-docs');
+    await until('session marks', `!!${row('claude-auth')}?.querySelector('.session.live') && !!${row('claude-docs')}?.querySelector('.session:not(.live)')`);
+    assert(!(await js(`!!${row('fix-login')}.querySelector('.session')`)), 'only worktrees from Claude Code have a session mark');
+    assert.match(await js(`${row('claude-docs')}.querySelector('.session').dataset.tip`), /ended .* stays until it is idle, merged or deleted/);
+    const p = await js(`(() => { const r = ${row('claude-docs')}.querySelector('.session').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }); await sleep(600); await shot('07l-session-tip');
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+  });
   await step('pin', async () => {
     await click('Pin faster-search'); await until('pinned mark', `!!${row('faster-search')}.querySelector('.pinned')`); await sleep(300); await shot('07-repo');
     assert(status().repos[0].worktrees.find(w => w.name === 'faster-search').pinned);
@@ -221,9 +235,14 @@ try {
     assert.equal(status().repos[0].repo.settings.quota_gb, 7);
   });
   await step('machine settings and hooks', async () => {
-    await click('Settings'); await has('Disk file'); await fill('#f-Idle-limit-hours-', '36'); await fill('#f-Away-after-minutes-', '12'); await click('Save'); await sleep(500); await shot('11-machine');
+    await click('Settings'); await has('Disk file');
+    assert.equal(await js(`document.querySelector('#f-Delete-when-a-Claude-session-ends').checked`), false, 'off by default');
+    await js(`[...document.querySelectorAll('h3')].find(e => e.innerText.trim() === 'Cleanup').scrollIntoView({ block: 'start' })`); await shot('11d-cleanup');
+    await click('Delete when a Claude session ends');
+    await fill('#f-Idle-limit-hours-', '36'); await fill('#f-Away-after-minutes-', '12'); await click('Save'); await sleep(500); await shot('11-machine');
     assert.match(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'), /idle_hours = 36/);
     assert.match(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'), /away_minutes = 12/);
+    assert.match(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'), /remove_after_session = true/);
     await fill('#f-New-size-GB-', '10'); await has('It can only grow'); await fill('#f-New-size-GB-', '80'); await has('grows only as data is written');
     await js(`document.querySelector('#f-New-size-GB-').scrollIntoView({ block: 'center' })`); await shot('11b-drive');
     await click('Resize'); await has('Resize the Dev Drive to 80 GB?'); await shot('11c-resize-confirm'); await click('Cancel', 'document.querySelector("dialog")'); await sleep(300);
