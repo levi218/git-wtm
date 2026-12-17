@@ -92,6 +92,33 @@ fn gb(n: u64) -> String {
     if n < GB { format!("{:.1} MB", n as f64 / 1048576.0) } else { format!("{:.1} GB", n as f64 / GB as f64) }
 }
 
+/// The 15 branches with the newest commits. In an old repo a branch's commit may be gone, which
+/// makes sorting by date fail; those branches are left out, and setup drops them from the copy.
+fn recent_branches(dir: &Path) -> Result<String> {
+    const SORTED: [&str; 4] = ["for-each-ref", "--sort=-committerdate", "--count=15", "--format=%(refname)"];
+    const WHERE: [&str; 2] = ["refs/remotes/origin", "refs/heads"];
+    if let Ok(r) = git::run(dir, &[&SORTED[..], &WHERE[..]].concat()) {
+        return Ok(r);
+    }
+    let all = git::run(dir, &[&["for-each-ref", "--format=%(objectname) %(refname)"][..], &WHERE[..]].concat())?;
+    let mut whole: Vec<&str> = vec![];
+    let mut len = 0;
+    for (sha, r) in all.lines().filter_map(|l| l.split_once(' ')) {
+        // Each name goes on the command line, which Windows limits to 32,767 characters.
+        if len + r.len() > 24_000 {
+            break;
+        }
+        if git::ok(dir, &["cat-file", "-e", &format!("{sha}^{{commit}}")]) {
+            whole.push(r);
+            len += r.len() + 1;
+        }
+    }
+    if whole.is_empty() {
+        return Ok(String::new());
+    }
+    git::run(dir, &[&SORTED[..], &whole[..]].concat())
+}
+
 pub fn inspect(picked: &Path, eng: Option<&Engine>) -> Result<Inspection> {
     let trees = git::worktrees(picked).with_context(|| format!("{} is not in a git repo", picked.display()))?;
     let path = trees[0].path.clone();
@@ -125,7 +152,7 @@ pub fn inspect(picked: &Path, eng: Option<&Engine>) -> Result<Inspection> {
     let main_branch = git::main_branch(&path)?;
     let main = git::branch_tip(&path, &main_branch)?;
     let mut long_lived = vec![];
-    let refs = git::run(&path, &["for-each-ref", "--sort=-committerdate", "--count=15", "--format=%(refname)", "refs/remotes/origin", "refs/heads"])?;
+    let refs = recent_branches(&path)?;
     for r in refs.lines() {
         let b = r.trim_start_matches("refs/remotes/origin/").trim_start_matches("refs/heads/").to_string();
         let stable = ["release", "stable", "hotfix", "support", "lts", "develop", "dev"].iter().any(|k| b.to_lowercase().split(['/', '-', '_', '.']).any(|p| p == *k));

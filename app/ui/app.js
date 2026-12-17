@@ -793,7 +793,7 @@ function wizardPage() {
 }
 
 const checks = i => h('ul', { class: 'steps' }, i.checks.map(c => h('li', null, state(c.level), h('div', null, c.name, h('div', { class: 'quiet small' }, named(c.detail))))));
-const stepList = (steps, cmds) => h('ol', { class: 'steps' }, steps.map((s, n) => h('li', { class: cmds ? null : s.state }, cmds ? h('span', { class: 'quiet n' }, n + 1) : state(s.state),
+const stepList = (steps, cmds) => h('ol', { class: 'steps' }, steps.map((s, n) => h('li', { class: cmds ? null : [s.state, s.sub && 'sub'].filter(Boolean).join(' ') }, cmds ? h('span', { class: 'quiet n' }, n + 1) : state(s.state),
   h('div', null, named(s.title), s.admin && h('span', { class: 'admin' }, icon('shield'), 'asks for admin rights'),
     cmds ? h('pre', null, s.commands.join('\n')) : s.detail && s.state !== 'failed' && h('div', { class: 'quiet small' }, named(s.detail))))));
 

@@ -290,6 +290,11 @@ pub fn copy_tree(src: &Path, dst: &Path) -> Result<CloneStats> {
     tree(src, dst, Backend::CopyFile, &[], false, &|| false, usize::MAX)
 }
 
+/// Like `copy_tree`, without what `exclude` names (see `excluded`).
+pub fn copy_tree_except(src: &Path, dst: &Path, exclude: &[String]) -> Result<CloneStats> {
+    tree(src, dst, Backend::CopyFile, exclude, false, &|| false, usize::MAX)
+}
+
 fn tree(src: &Path, dst: &Path, b: Backend, exclude: &[String], skip_git: bool, stop: &(dyn Fn() -> bool + Sync), limit: usize) -> Result<CloneStats> {
     let t0 = std::time::Instant::now();
     let (_, cluster) = volume_info(src)?;

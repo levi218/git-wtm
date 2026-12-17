@@ -58,6 +58,9 @@ pub struct Step {
     /// waiting | running | done | failed
     pub state: String,
     pub detail: String,
+    /// A step added while running, below the one it belongs to (e.g. a repair the copy needed).
+    #[serde(default)]
+    pub sub: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +75,7 @@ pub struct Plan {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Journal {
     choices: Choices,
     dest: PathBuf,
@@ -87,6 +91,10 @@ struct Journal {
     packages_moved: bool,
     finalized: bool,
     bench: Vec<String>,
+    /// Refs the repair dropped from the copy; the comparison with the original leaves them out.
+    dropped_refs: Vec<String>,
+    /// The copy's git data was repaired: its reflogs may have fewer entries than the original's.
+    repaired: bool,
 }
 
 static PROGRESS: Mutex<Vec<Step>> = Mutex::new(vec![]);
@@ -115,14 +123,197 @@ fn snapshot(dir: &Path) -> Result<String> {
     let mut s = String::new();
     // Refs that git keeps per linked worktree are not part of the copy.
     for a in [&["status", "--porcelain"][..], &["for-each-ref", "--format=%(objectname) %(refname)"], &["stash", "list"], &["rev-parse", "HEAD"]] {
-        s += &git::run(dir, a)?;
+        // Remote-tracking branches only mirror the remote, and an editor that fetches in the
+        // background moves them at any time. The next fetch brings them up to date.
+        s += &git::run(dir, a)?.lines().filter(|l| !remote(l)).collect::<Vec<_>>().join("\n");
         s += "\n--\n";
     }
     Ok(s)
 }
 
+fn remote(snapshot_line: &str) -> bool {
+    snapshot_line.contains(" refs/remotes/")
+}
+
+/// What of a `snapshot` must match the original after a repair: without the refs it dropped, and
+/// without the stash list, whose reflog it may have trimmed.
+fn comparable(snap: &str, j: &Journal) -> String {
+    let mut parts: Vec<String> = snap
+        .split("\n--\n")
+        .map(|p| p.lines().filter(|l| !j.dropped_refs.iter().any(|r| l.ends_with(&format!(" {r}")))).collect::<Vec<_>>().join("\n"))
+        .collect();
+    if j.repaired && parts.len() > 2 {
+        parts[2].clear();
+    }
+    parts.join("\n--\n")
+}
+
+/// The problems `git fsck --connectivity-only` finds, or None.
+fn fsck(dir: &Path) -> Result<Option<String>> {
+    let o = git::cmd(dir).args(["fsck", "--connectivity-only", "--no-dangling", "--no-progress"]).output()?;
+    if o.status.success() {
+        return Ok(None);
+    }
+    let all = String::from_utf8_lossy(&o.stderr).into_owned() + &String::from_utf8_lossy(&o.stdout);
+    let lines: Vec<&str> = all.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut out = lines.iter().take(8).map(|l| format!("  {l}\n")).collect::<String>();
+    if lines.len() > 8 {
+        out += &format!("  and {} more\n", lines.len() - 8);
+    }
+    Ok(Some(out))
+}
+
+/// Object files the original has and the copy doesn't: written while the copy ran. git never
+/// changes an object file once written, so adding them is all it takes.
+fn top_up_objects(from: &Path, to: &Path) -> Result<usize> {
+    let (src, dst) = (from.join(".git").join("objects"), to.join(".git").join("objects"));
+    let mut n = 0;
+    for (f, _) in cow::walk_files(&src) {
+        let rel = f.strip_prefix(&src)?;
+        let t = dst.join(rel);
+        if !t.exists() {
+            std::fs::create_dir_all(t.parent().unwrap())?;
+            std::fs::copy(&f, &t).with_context(|| format!("copy {}", f.display()))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Whether everything `sha` leads to is in `dir`, not counting what `good` leads to (already checked).
+fn whole(dir: &Path, sha: &str, good: &[String]) -> bool {
+    let input: String = std::iter::once(sha.to_string()).chain(good.iter().map(|g| format!("^{g}"))).map(|l| l + "\n").collect();
+    git::run_stdin(dir, &["rev-list", "--objects", "--quiet", "--stdin"], input.as_bytes()).is_ok()
+}
+
+fn drop_refs(dir: &Path, refs: &[String], j: &mut Journal) -> Result<()> {
+    for r in refs {
+        git::run(dir, &["update-ref", "-d", r])?;
+        j.dropped_refs.push(r.clone());
+    }
+    Ok(())
+}
+
+/// Drop reflog entries that point at missing objects.
+fn trim_reflogs(dir: &Path) -> bool {
+    git::ok(dir, &["reflog", "expire", "--stale-fix", "--expire=never", "--expire-unreachable=never", "--all"])
+}
+
+/// How to fix the original itself, for when the copy can't be repaired.
+fn fix_it_there(source: &Path) -> String {
+    format!(
+        "Some objects git needs are gone from your folder {}, as happens in old repos. To fix it there, then run setup again:\n\
+         • git fetch --refetch downloads everything the remote has again, which brings back what was pushed\n\
+         • git fsck shows what is missing; delete branches and tags you no longer need that lead to it (git branch -D <name>)\n\
+         • or clone the repo again and set up the fresh clone",
+        source.display()
+    )
+}
+
+/// The copy has the same problems as an old original: drop what points at objects that are gone,
+/// in the copy only, so git can work with it. Returns what was done.
+fn repair(c: &Choices, j: &mut Journal) -> Result<String> {
+    let dir = &j.dest.clone();
+    let refs = git::run(dir, &["for-each-ref", "--format=%(objectname) %(refname)"])?;
+    let refs: Vec<(String, String)> = refs.lines().filter_map(|l| l.split_once(' ')).map(|(a, b)| (a.into(), b.into())).collect();
+    let head = git::run(dir, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
+    // Refs whose own commit is gone: cheap to find, and the usual case with the reflogs.
+    let gone: Vec<String> = refs.iter().filter(|(sha, _)| !git::ok(dir, &["cat-file", "-e", sha])).map(|(_, r)| r.clone()).collect();
+    let mut problems = fsck(dir)?.unwrap_or_default();
+    let check_head = |broken: &[String], problems: &str| -> Result<()> {
+        if !head.is_empty() && broken.contains(&head) {
+            bail!("{}, the branch checked out in your folder, leads to objects that are gone there too, so it can't be dropped from the copy:\n{problems}{}",
+                head.trim_start_matches("refs/heads/"), fix_it_there(&c.source));
+        }
+        Ok(())
+    };
+    check_head(&gone, &problems)?;
+    drop_refs(dir, &gone, j)?;
+    let mut trimmed = trim_reflogs(dir);
+    if let Some(p) = fsck(dir)? {
+        problems = p;
+        // Refs whose commit is there, but not all of its history: walk each, skipping what the
+        // ones before already showed whole.
+        let (mut good, mut broken) = (vec![], vec![]);
+        for (sha, r) in refs.iter().filter(|(_, r)| !gone.contains(r)) {
+            if whole(dir, sha, &good) {
+                good.push(sha.clone());
+            } else {
+                broken.push(r.clone());
+            }
+        }
+        check_head(&broken, &problems)?;
+        // HEAD may be detached on a commit no ref keeps.
+        if head.is_empty() && !whole(dir, "HEAD", &good) {
+            bail!("the commit checked out in your folder leads to objects that are gone there too:\n{problems}{}", fix_it_there(&c.source));
+        }
+        drop_refs(dir, &broken, j)?;
+        trimmed = trim_reflogs(dir) || trimmed;
+    }
+    j.repaired = true;
+    if let Some(left) = fsck(dir)? {
+        bail!("git fsck still finds problems in the copy after repairing it:\n{left}{}", fix_it_there(&c.source));
+    }
+    let mut done = vec![];
+    if !j.dropped_refs.is_empty() {
+        let names: Vec<&str> = j.dropped_refs.iter().map(|r| r.trim_start_matches("refs/heads/")).collect();
+        done.push(format!("dropped {}, which lead to objects that are gone", names.join(", ")));
+    }
+    if trimmed {
+        done.push("dropped reflog entries that point at objects that are gone".into());
+    }
+    Ok(format!("{}. Your folder isn't changed.", done.join("; ")))
+}
+
+/// Make sure the copy is whole. If git fsck finds problems, fix them in the copy, shown as a step
+/// of its own below the copy.
+fn check_copy(c: &Choices, j: &mut Journal) -> Result<()> {
+    if fsck(&j.dest)?.is_none() {
+        return Ok(());
+    }
+    const ID: &str = "copy-repair";
+    add_sub_step("copy", ID, "Repair git's data in the copy, as git fsck found problems");
+    set_progress(ID, "running", String::new());
+    let r = (|| {
+        let added = top_up_objects(&c.source, &j.dest)?;
+        let Some(problems) = fsck(&j.dest)? else { return Ok(format!("added {added} objects git wrote while it was copied")) };
+        // The original has everything the copy misses: it changed while it was copied.
+        if fsck(&c.source)?.is_none() {
+            bail!("the copy is missing objects your folder has; it probably changed while it was copied. Run setup again to copy it again.\n{problems}");
+        }
+        repair(c, j)
+    })();
+    match r {
+        Ok(d) => {
+            set_progress(ID, "done", d);
+            Ok(())
+        }
+        Err(e) => {
+            set_progress(ID, "failed", format!("{e:#}"));
+            Err(e.context("git fsck found problems in the copy that can't be repaired there"))
+        }
+    }
+}
+
+fn set_progress(id: &str, state: &str, detail: String) {
+    if let Some(s) = PROGRESS.lock().unwrap().iter_mut().find(|s| s.id == id) {
+        s.state = state.into();
+        s.detail = detail;
+    }
+}
+
+/// Show a step that only some runs need, right below `parent`.
+fn add_sub_step(parent: &str, id: &str, title: &str) {
+    let mut g = PROGRESS.lock().unwrap();
+    if g.iter().any(|s| s.id == id) {
+        return;
+    }
+    let at = g.iter().position(|s| s.id == parent).map_or(g.len(), |n| n + 1);
+    g.insert(at, Step { sub: true, ..step(id, title.into(), vec![], false) });
+}
+
 fn step(id: &str, title: String, commands: Vec<String>, admin: bool) -> Step {
-    Step { id: id.into(), title, commands, admin, state: "waiting".into(), detail: String::new() }
+    Step { id: id.into(), title, commands, admin, state: "waiting".into(), detail: String::new(), sub: false }
 }
 
 pub(crate) fn in_place(c: &Choices) -> bool {
@@ -258,12 +449,8 @@ pub fn run(eng: &Engine, c: &Choices) -> Result<Vec<String>> {
     j.dest = p.dest.clone();
     save(&j)?;
     *PROGRESS.lock().unwrap() = p.steps.clone();
-    for (n, s) in p.steps.iter().enumerate() {
-        let set = |state: &str, detail: String| {
-            let mut g = PROGRESS.lock().unwrap();
-            g[n].state = state.into();
-            g[n].detail = detail;
-        };
+    for s in &p.steps {
+        let set = |state: &str, detail: String| set_progress(&s.id, state, detail);
         if j.done.contains(&s.id) {
             set("done", "done earlier".into());
             continue;
@@ -309,9 +496,12 @@ fn run_step(eng: &Engine, c: &Choices, j: &mut Journal, s: &Step) -> Result<Stri
             save(j)?;
             let before = snapshot(&c.source)?;
             copy_repo(&c.source, &j.dest)?;
-            git::run(&j.dest, &["fsck", "--connectivity-only"])?;
+            j.dropped_refs.clear();
+            j.repaired = false;
+            check_copy(c, j)?;
             let after = snapshot(&j.dest)?;
-            ensure!(before == after, "the copy differs from the original:\n{}", first_difference(&before, &after));
+            let (b, a) = (comparable(&before, j), comparable(&after, j));
+            ensure!(b == a, "the copy differs from the original:\n{}", first_difference(&b, &a));
             ensure!(snapshot(&c.source)? == before, "the original changed while it was copied; run setup again");
             j.snapshot = after;
         }
@@ -369,8 +559,17 @@ fn first_difference(a: &str, b: &str) -> String {
 /// Copy all files with their timestamps, like `robocopy /E /COPY:DAT`, re-pointing links that lead
 /// into the repo. The copy's list of linked worktrees is cleared: those entries still point at the
 /// original's worktrees, and a git command in the copy could otherwise delete them.
+///
+/// git's objects go last. git only adds objects (until it cleans up), so every object the copied
+/// refs point at is then in the copy, even when an editor fetches or commits while it runs.
 fn copy_repo(from: &Path, to: &Path) -> Result<()> {
-    cow::copy_tree(from, to)?;
+    let objects = Path::new(".git").join("objects");
+    if from.join(&objects).is_dir() {
+        cow::copy_tree_except(from, to, &[".git/objects".into()])?;
+        cow::copy_tree(&from.join(&objects), &to.join(&objects))?;
+    } else {
+        cow::copy_tree(from, to)?;
+    }
     cow::remove_tree(&to.join(".git").join("worktrees"))?;
     // Nothing runs in the copy yet, so a lock in it is a leftover, and would stop git's cleanup there.
     for l in git::CLEANUP_LOCKS {
@@ -460,7 +659,7 @@ pub fn undo(eng: &Engine, source: &Path) -> Result<Vec<String>> {
     if j.copied && !j.snapshot.is_empty() && j.dest.exists() {
         let now = snapshot(&j.dest)?;
         // Refs wtm itself made there don't count as work.
-        let strip = |s: &str| s.lines().filter(|l| !l.contains(" refs/wtm/migrated/")).collect::<Vec<_>>().join("\n");
+        let strip = |s: &str| s.lines().filter(|l| !l.contains(" refs/wtm/migrated/") && !remote(l)).collect::<Vec<_>>().join("\n");
         ensure!(strip(&now) == strip(&j.snapshot), "{} has changes the original doesn't have; move them over first:\n{}", j.dest.display(), first_difference(&j.snapshot, &now));
     }
     if let Some(r) = &repo {
@@ -536,4 +735,161 @@ pub fn finalize(source: &Path, rename_old: bool) -> Result<String> {
     j.finalized = true;
     save(&j)?;
     Ok(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("git").current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+    fn repo(name: &str, files: usize) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("wtm-setup-{name}-{}", std::process::id()));
+        let _ = cow::remove_tree(&base);
+        let src = base.join("src");
+        for i in 0..files {
+            let f = src.join(format!("d{}/f{i}.txt", i / 50));
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, format!("{i}")).unwrap();
+        }
+        git(&src, &["init", "-q", "-b", "main"]);
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-qm", "init"]);
+        (base, src)
+    }
+    fn choices(src: &Path) -> Choices {
+        Choices { source: src.to_path_buf(), ..Default::default() }
+    }
+    /// Delete the loose object file of `sha`, as an old repo may have lost it.
+    fn lose(src: &Path, sha: &str) {
+        std::fs::remove_file(src.join(".git/objects").join(&sha[..2]).join(&sha[2..])).unwrap();
+    }
+    /// Copy `src`, run the check and the repair on the copy; the original must stay as it was.
+    fn copy_and_check(base: &Path, src: &Path) -> (Journal, Result<()>) {
+        let before = cow::walk_files(&src.join(".git")).into_iter().map(|(f, _)| (f.clone(), std::fs::read(&f).unwrap())).collect::<Vec<_>>();
+        let dest = base.join("copy");
+        copy_repo(src, &dest).unwrap();
+        let mut j = Journal { dest, ..Default::default() };
+        let r = check_copy(&choices(src), &mut j);
+        let after = cow::walk_files(&src.join(".git")).into_iter().map(|(f, _)| (f.clone(), std::fs::read(&f).unwrap())).collect::<Vec<_>>();
+        assert!(before == after, "the original is untouched");
+        (j, r)
+    }
+
+    /// An editor that fetches while the repo is copied: the refs must never point past the objects.
+    #[test]
+    fn a_fetch_during_the_copy_leaves_it_whole() {
+        let (base, src) = repo("race", 8000);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (s, halt) = (src.clone(), stop.clone());
+        let fetch = std::thread::spawn(move || {
+            let mut i = 0;
+            while !halt.load(std::sync::atomic::Ordering::Relaxed) {
+                let c = git(&s, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", &format!("fetched {i}")]);
+                git(&s, &["update-ref", "refs/remotes/origin/main", &c]);
+                i += 1;
+            }
+        });
+        for round in 0..2 {
+            let dest = base.join(format!("copy{round}"));
+            copy_repo(&src, &dest).unwrap();
+            // Straight after copying, before anything could add what is missing.
+            assert!(fsck(&dest).unwrap().is_none(), "round {round}: {}", fsck(&dest).unwrap().unwrap());
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        fetch.join().unwrap();
+        cow::remove_tree(&base).unwrap();
+    }
+
+    /// Objects written after the copy are brought over, and nothing is dropped.
+    #[test]
+    fn missing_new_objects_are_added() {
+        let (base, src) = repo("topup", 10);
+        let dest = base.join("copy");
+        copy_repo(&src, &dest).unwrap();
+        std::fs::write(src.join("new.txt"), "new").unwrap();
+        git(&src, &["add", "new.txt"]);
+        git(&src, &["commit", "-qm", "later"]);
+        // As if the ref was copied after this commit, and its objects weren't.
+        std::fs::copy(src.join(".git/refs/heads/main"), dest.join(".git/refs/heads/main")).unwrap();
+        assert!(fsck(&dest).unwrap().is_some());
+        let mut j = Journal { dest: dest.clone(), ..Default::default() };
+        check_copy(&choices(&src), &mut j).unwrap();
+        assert!(fsck(&dest).unwrap().is_none());
+        assert!(!j.repaired && j.dropped_refs.is_empty());
+        cow::remove_tree(&base).unwrap();
+    }
+
+    /// An old repo with a branch whose commit is gone: repaired in the copy without asking.
+    #[test]
+    fn a_ref_to_a_lost_commit_is_dropped_from_the_copy() {
+        let (base, src) = repo("lost-tip", 10);
+        std::fs::write(src.join(".git/refs/heads/lost"), "1234567890123456789012345678901234567890\n").unwrap();
+        assert!(fsck(&src).unwrap().is_some());
+        let (j, r) = copy_and_check(&base, &src);
+        r.unwrap();
+        assert_eq!(j.dropped_refs, vec!["refs/heads/lost".to_string()]);
+        assert!(fsck(&j.dest).unwrap().is_none());
+        assert_eq!(comparable(&snapshot(&src).unwrap(), &j), comparable(&snapshot(&j.dest).unwrap(), &j));
+        cow::remove_tree(&base).unwrap();
+    }
+
+    /// A branch whose commit is there but part of its history isn't.
+    #[test]
+    fn a_ref_with_lost_history_is_dropped_from_the_copy() {
+        let (base, src) = repo("lost-history", 10);
+        git(&src, &["checkout", "-qb", "old"]);
+        std::fs::write(src.join("old.txt"), "only on old").unwrap();
+        git(&src, &["add", "old.txt"]);
+        git(&src, &["commit", "-qm", "old"]);
+        let blob = git(&src, &["rev-parse", "old:old.txt"]);
+        git(&src, &["checkout", "-q", "main"]);
+        lose(&src, &blob);
+        assert!(fsck(&src).unwrap().is_some());
+        let (j, r) = copy_and_check(&base, &src);
+        r.unwrap();
+        assert_eq!(j.dropped_refs, vec!["refs/heads/old".to_string()]);
+        assert!(fsck(&j.dest).unwrap().is_none());
+        assert_eq!(comparable(&snapshot(&src).unwrap(), &j), comparable(&snapshot(&j.dest).unwrap(), &j));
+        cow::remove_tree(&base).unwrap();
+    }
+
+    /// Reflog entries pointing at lost commits are dropped; every branch stays.
+    #[test]
+    fn reflog_entries_to_lost_commits_are_dropped_from_the_copy() {
+        let (base, src) = repo("lost-reflog", 10);
+        let head = git(&src, &["rev-parse", "HEAD"]);
+        let log = src.join(".git/logs/refs/heads/main");
+        let mut l = std::fs::read_to_string(&log).unwrap();
+        l += &format!("{head} 1234567890123456789012345678901234567890 t <t@t> 1700000000 +0000\tcommit: lost\n");
+        l += &format!("1234567890123456789012345678901234567890 {head} t <t@t> 1700000001 +0000\treset: back\n");
+        std::fs::write(&log, l).unwrap();
+        assert!(fsck(&src).unwrap().is_some());
+        let (j, r) = copy_and_check(&base, &src);
+        r.unwrap();
+        assert!(j.repaired && j.dropped_refs.is_empty());
+        assert!(fsck(&j.dest).unwrap().is_none());
+        cow::remove_tree(&base).unwrap();
+    }
+
+    /// When the checked-out branch itself is broken, the copy can't be repaired: the error says
+    /// why and how to fix the original.
+    #[test]
+    fn a_broken_checked_out_branch_says_how_to_fix_the_original() {
+        let (base, src) = repo("lost-head", 10);
+        std::fs::write(src.join("gone.txt"), "gone").unwrap();
+        git(&src, &["add", "gone.txt"]);
+        git(&src, &["commit", "-qm", "gone"]);
+        let blob = git(&src, &["rev-parse", "HEAD:gone.txt"]);
+        lose(&src, &blob);
+        assert!(fsck(&src).unwrap().is_some());
+        let (_, r) = copy_and_check(&base, &src);
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.contains("main") && e.contains("git fetch --refetch") && e.contains("clone the repo again"), "{e}");
+        cow::remove_tree(&base).unwrap();
+    }
 }

@@ -183,6 +183,7 @@ section h3 { margin: 22px 0 6px; }
 .steps { list-style: none; margin: 0; padding: 0; max-width: 800px; }
 .steps > li { padding: 10px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 30px 1fr; gap: 8px; }
 .steps > li.running { animation: pulse 1.6s ease-in-out infinite; }
+.steps > li.sub { padding-left: 38px; border-top: 0; font-size: 13px; }
 .steps .n { text-align: right; padding-right: 6px; font-variant-numeric: tabular-nums; }
 .steps pre { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 "Cascadia Mono", Consolas, monospace; color: var(--quiet); }
 .st { display: inline-flex; padding-top: 1px; }
