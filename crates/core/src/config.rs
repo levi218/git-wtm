@@ -13,6 +13,10 @@ pub struct Config {
     /// Keep at least this much of the volume free.
     pub free_floor_gb: f64,
     pub idle_hours: f64,
+    /// Delete a worktree Claude Code made once its session ends (after `session_grace_minutes`),
+    /// and when Claude Code asks to remove it on exit. Off: it stays until it is idle, merged or
+    /// deleted by hand.
+    pub remove_after_session: bool,
     /// How long after its Claude session ended a worktree is kept.
     pub session_grace_minutes: f64,
     /// A worktree active this recently is never evicted for space.
@@ -51,7 +55,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             root: PathBuf::new(), free_floor_gb: 5.0, idle_hours: 48.0,
-            session_grace_minutes: 60.0, evict_grace_minutes: 10.0, trash_days: 14.0,
+            remove_after_session: false, session_grace_minutes: 60.0, evict_grace_minutes: 10.0, trash_days: 14.0,
             orphan_grace_minutes: 60.0, gc_interval_seconds: 60, max_builds: 2,
             refresh_after_commits: 1, disk_file: None, auto_compact: true, host_floor_gb: 10.0, fsmonitor: true,
             auto_update: true, spare_worktrees: 1, clone_threads: 0, away_minutes: 5.0,

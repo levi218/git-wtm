@@ -9,4 +9,5 @@ The [README](../README.md) covers installing and first steps; these pages cover 
 - [Build output](Build-output.md): what a base checkout carries, .NET main solutions, things that trigger rebuilds
 - [Dev Drive](Dev-Drive.md): shrinking and growing the drive's disk file, ReFS block sharing
 - [Virus scanners](Virus-scanners.md): when cloning is slow, and what helps
+- [Benchmark](Benchmark.md): wtm against plain git worktrees on a real .NET repo
 - [Releasing](Releasing.md): for maintainers

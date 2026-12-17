@@ -46,6 +46,9 @@ pub struct Inspection {
     pub solutions: Vec<String>,
     pub projects: Vec<String>,
     pub can_clone: bool,
+    /// Where NuGet keeps packages for this repo, if it is a .NET repo.
+    #[serde(default)]
+    pub packages: Option<PathBuf>,
     pub enrolled: bool,
     pub checks: Vec<Check>,
 }
@@ -135,6 +138,16 @@ pub fn inspect(picked: &Path, eng: Option<&Engine>) -> Result<Inspection> {
     let crate::quota::Sizes { git_bytes, tree_bytes, build_bytes } = crate::quota::sizes(&path, &settings.exclude)?;
     add("Size", Ok, format!("{} of files, {} of it build output; {} of git data", gb(tree_bytes), gb(build_bytes), gb(git_bytes)));
 
+    let common = git::common_dir(&path)?;
+    let locks = git::stale_locks(&common);
+    if !locks.is_empty() {
+        add("Git data", Warning, format!("{}. The copy on the Dev Drive is made without it", git::locks_text(&common, &locks)));
+    }
+    if let Some(n) = crate::usage::packs(&path).filter(|n| *n > 50) {
+        add("Git data", Warning, format!("{n} pack files: git hasn't cleaned up its object store in a while. 'git maintenance run --task=incremental-repack' \
+            tidies it with little extra space; 'git repack -d --cruft' does more, but needs room for a second copy while it runs"));
+    }
+    let packages = is_dotnet(&path).then(|| crate::packages::folder(&path));
     if path.join(".gitmodules").exists() {
         add("Submodules", Warning, "submodule folders stay empty in new worktrees; add 'git submodule update --init' to post_create".into());
     }
@@ -176,7 +189,7 @@ pub fn inspect(picked: &Path, eng: Option<&Engine>) -> Result<Inspection> {
     if enrolled {
         add("Enrolled", Blocker, "wtm already manages this repo".into());
     }
-    Result::Ok(Inspection { path, id, main_branch, long_lived, worktrees, git_bytes, tree_bytes, build_bytes, settings, solutions, projects, can_clone, enrolled, checks })
+    Result::Ok(Inspection { path, id, main_branch, long_lived, worktrees, git_bytes, tree_bytes, build_bytes, settings, solutions, projects, can_clone, enrolled, checks, packages })
 }
 
 pub fn windows_build() -> u32 {

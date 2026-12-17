@@ -6,13 +6,22 @@ A background process removes old worktrees so the Dev Drive doesn't fill up.
 
 A worktree is removed when:
 
-- its Claude session ended over an hour ago,
 - its branch is merged,
 - it has been idle for 48 hours, or
 - (least recently used first) its repo is over its space limit, or the drive's free space runs out.
 
 Pinned worktrees, worktrees with a running program, and recently used ones stay.
 `wtm gc --dry-run` shows what would go, and why.
+
+## When a Claude session ends
+
+By default a worktree Claude Code made stays after its session ends, even when Claude Code asks to
+remove it as it exits. The idle limit and the other rules above still apply. The worktree list shows
+each Claude worktree's session as an icon: green while the session runs, grey once it has ended.
+
+To have these worktrees deleted when their session ends, turn on **Delete when a Claude session ends**
+in Settings, or run `wtm config remove_after_session true`. A worktree is then deleted an hour
+(`session_grace_minutes`) after its session ended, unless someone worked in it after that.
 
 ## Space limits
 

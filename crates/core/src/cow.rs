@@ -35,6 +35,22 @@ pub fn wide(p: &Path) -> Vec<u16> {
     std::ffi::OsStr::new(&s).encode_wide().chain(Some(0)).collect()
 }
 
+/// The \\?\ form of a path, which Windows takes as written: a file called `nul`, `con`
+/// or `aux`, or one ending in a dot or space, is then that file and not a device. Plain paths go
+/// through the old DOS rules, so deleting such a file fails with "Access is denied".
+pub fn verbatim(p: &Path) -> PathBuf {
+    if p.as_os_str().to_string_lossy().starts_with(r"\\") {
+        return p.to_path_buf(); // already \\?\, or a network path
+    }
+    PathBuf::from(format!(r"\\?\{}", clean(p).display()))
+}
+
+/// For messages: the path without the \\?\ prefix.
+fn shown(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
 pub fn os_err(what: &str) -> anyhow::Error {
     anyhow::Error::new(std::io::Error::last_os_error()).context(what.to_string())
 }
@@ -180,7 +196,7 @@ pub fn clone_file(src: &Path, dst: &Path, b: Backend, cluster: u64) -> Result<()
         // A virus scanner or another program can hold a file for a moment.
         let busy = matches!(&r, Err(e) if matches!(e.raw_os_error().map(|c| c as u32), Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION | windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION)));
         if !busy || t.elapsed().as_secs() >= 15 {
-            return r.with_context(|| format!("clone {}", src.display()));
+            return r.with_context(|| format!("clone {}", shown(src)));
         }
         let _ = fs::remove_file(dst);
         n += 1;
@@ -286,11 +302,12 @@ fn tree(src: &Path, dst: &Path, b: Backend, exclude: &[String], skip_git: bool, 
         bail!("{} already exists", dst.display());
     }
     fs::create_dir_all(dst)?;
+    let (vs, vd) = (verbatim(src), verbatim(dst));
     // With the size from the listing: a virus scanner makes every extra open of a file costly.
     let mut files: Vec<(PathBuf, u64)> = vec![];
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
-        for e in fs::read_dir(src.join(&rel)).with_context(|| format!("list {}", rel.display()))? {
+        for e in fs::read_dir(vs.join(&rel)).with_context(|| format!("list {}", rel.display()))? {
             let e = e?;
             let r = rel.join(e.file_name());
             if (skip_git && r == Path::new(".git")) || excluded(&r, exclude) {
@@ -300,10 +317,10 @@ fn tree(src: &Path, dst: &Path, b: Backend, exclude: &[String], skip_git: bool, 
             // Comes with the listing, so it costs nothing for the many files that are no links.
             let m = e.metadata()?;
             let link = m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-            if ft.is_symlink() || ft.is_symlink_dir() || (link && is_junction(&e.path())) {
-                clone_link(&e.path(), &dst.join(&r), src, dst)?;
+            if ft.is_symlink() || ft.is_symlink_dir() || (link && is_junction(&src.join(&r))) {
+                clone_link(&src.join(&r), &dst.join(&r), src, dst)?;
             } else if ft.is_dir() {
-                fs::create_dir(dst.join(&r))?;
+                fs::create_dir(vd.join(&r))?;
                 stack.push(r);
             } else {
                 files.push((r, m.len()));
@@ -315,7 +332,7 @@ fn tree(src: &Path, dst: &Path, b: Backend, exclude: &[String], skip_git: bool, 
     let bytes = AtomicU64::new(0);
     par_for(&files, |(r, len)| {
         ensure!(!stop(), "stopped");
-        clone_file(&src.join(r), &dst.join(r), b, cluster)?;
+        clone_file(&vs.join(r), &vd.join(r), b, cluster)?;
         bytes.fetch_add(*len, Ordering::Relaxed);
         Ok(())
     })?;
@@ -495,7 +512,7 @@ pub fn remove_tree(root: &Path) -> Result<()> {
     if fs::symlink_metadata(root).is_err() {
         return Ok(());
     }
-    let mut dirs = vec![root.to_path_buf()];
+    let mut dirs = vec![verbatim(root)];
     let mut files = vec![];
     let mut i = 0;
     while i < dirs.len() {
@@ -516,10 +533,10 @@ pub fn remove_tree(root: &Path) -> Result<()> {
         if *ro {
             unsafe { SetFileAttributesW(wide(p).as_ptr(), FILE_ATTRIBUTE_NORMAL) };
         }
-        fs::remove_file(p).with_context(|| format!("delete {}", p.display()))
+        fs::remove_file(p).with_context(|| format!("delete {}", shown(p)))
     })?;
     for d in dirs.iter().rev() {
-        fs::remove_dir(d).with_context(|| format!("delete {}", d.display()))?;
+        fs::remove_dir(d).with_context(|| format!("delete {}", shown(d)))?;
     }
     Ok(())
 }
@@ -546,4 +563,34 @@ pub fn path_key(p: &Path) -> String {
 pub fn is_inside(child: &Path, parent: &Path) -> bool {
     let (c, p) = (path_key(child), path_key(parent));
     c == p || c.starts_with(&format!("{p}\\"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file called `nul`, `con` or `aux` can exist (made through a \\?\ path, as a shell
+    /// redirect to `nul` sometimes does), and copying and deleting must cope with it.
+    #[test]
+    fn reserved_names() {
+        // On ReFS (WTM_TEST_ROOT) block cloning is tried as well.
+        let base = std::env::var_os("WTM_TEST_ROOT").map_or_else(std::env::temp_dir, PathBuf::from);
+        let root = base.join(format!("wtm-reserved-{}", std::process::id()));
+        let _ = remove_tree(&root);
+        let src = root.join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        for n in ["nul", "con.txt", "sub\\aux"] {
+            fs::write(PathBuf::from(format!(r"\\?\{}", src.join(n).display())), b"x").unwrap();
+        }
+        fs::write(src.join("plain"), b"y").unwrap();
+        let dst = root.join("dst");
+        copy_tree(&src, &dst).unwrap();
+        assert_eq!(walk_files(&dst).len(), 4);
+        if volume_info(&root).unwrap().0.eq_ignore_ascii_case("ReFS") {
+            clone_tree(&src, &root.join("dup"), Backend::DuplicateExtents, &[]).unwrap();
+            assert_eq!(fs::read(PathBuf::from(format!(r"\\?\{}", root.join(r"dup\sub\aux").display()))).unwrap(), b"x");
+        }
+        remove_tree(&root).unwrap();
+        assert!(!root.exists());
+    }
 }

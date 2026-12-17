@@ -44,6 +44,8 @@ pub struct Engine {
     /// Worktrees wtm didn't make, by path key: what they use, whether they have changes, and when
     /// that was measured. Walking one takes long, so the background loop does it, not `status`.
     pub(crate) stray_sizes: Mutex<HashMap<String, (cow::Usage, bool, i64)>>,
+    /// What takes the drive's space besides worktrees. Slow to measure, so the background loop does it.
+    pub(crate) breakdown: Mutex<Option<crate::usage::Breakdown>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -148,6 +150,7 @@ impl Engine {
             builds: (Mutex::new(0), Condvar::new()),
             backend: Mutex::new(None),
             stray_sizes: Default::default(),
+            breakdown: Default::default(),
         })
     }
     pub fn now(&self) -> i64 {
@@ -808,6 +811,8 @@ impl Engine {
         self.drop_branch(r, w);
         self.reg.set_state(w.id, "removed")?;
         failpoint("marked-removed");
+        // Blocks it shared with the others are theirs alone now, so their sizes went up.
+        self.reg.stale_usage(&r.id)?;
         cow::remove_tree(staged)
     }
 
