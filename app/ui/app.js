@@ -175,8 +175,7 @@ function drawTop() {
         h('div', { class: 'drive-words' }, h('span', null, 'Dev Drive'), h('span', { class: 'quiet' }, `${size(used)} of ${size(S.total)} used`)),
         usageBar(S.total, parts.map(p => [p[0], p[2]]), `${size(used)} of ${size(S.total)} used: ` + parts.map(p => `${p[1]} ${size(p[2])}`).join(', ')),
         h('div', { class: 'legend' }, parts.map(p => key(...p)), key('free', 'Free', S.free)))
-        : h('div', { class: 'drive' }),
-      setUp && h('button', { onclick: cleanUp, 'data-tip': 'Delete the worktrees the cleanup rules would delete now. You see the list first.', class: 'tip-below tip-end' }, icon('sweep'), 'Clean up')),
+        : h('div', { class: 'drive' })),
     S.error && setUp && h('p', { class: 'alert error' }, icon('error'), named(S.error)),
     S.offline && h('p', { class: 'alert error' }, icon('error'), named(S.error)),
     S.alerts.filter(a => !strayAlert(a) && !lockAlert(a)).map(a => h('p', { class: 'alert' }, icon('warn'), named(a))),
@@ -192,6 +191,10 @@ async function installUpdate() {
   await refresh(); if (view.page === 'machine') drawMain();
 }
 
+/** Run the cleanup rules now instead of waiting for the background loop. */
+const idleButton = () => h('div', { class: 'buttons' }, h('button', { onclick: cleanUp,
+  'data-tip': 'Delete the worktrees the cleanup rules would delete now: idle, merged, finished Claude sessions, over a space limit. You see the list first.' },
+  icon('delete'), 'Delete idle worktrees'));
 const cleanUp = act(async () => {
   const p = await call('gc', { dry_run: true });
   if (!p.planned.length) return toast(['Nothing to delete.', ...p.alerts].join('\n'), p.alerts.length ? 'warn' : 'info');
@@ -521,7 +524,7 @@ function spaceSection() {
     : `git has ${packsOf(r.repo.id)} pack files, so it hasn’t cleaned up in a while.`),
     h('div', { class: 'buttons' }, gitButton(r.repo)))));
   if (!b) return h('section', null, h('h2', null, 'What uses the Dev Drive'),
-    h('p', { class: 'quiet' }, 'Not measured yet: that happens in the background, a minute or so after the app starts.'), git);
+    h('p', { class: 'quiet' }, 'Not measured yet: that happens in the background, a minute or so after the app starts.'), idleButton(), git);
   const rows = [
     ['wt', 'Worktrees', S.exclusive, 'Files the worktrees changed or rebuilt.'],
     ['base', 'Base checkouts', b.bases, 'And their ready-made clones: what they don’t share with the main checkout.'],
@@ -538,6 +541,7 @@ function spaceSection() {
     h('p', { class: 'quiet small' }, 'A block several of these share counts once, for the first of them in this list after the worktrees.'),
     h('table', null, h('tbody', null, rows.map(([cls, name, n, why]) => h('tr', null,
       h('td', { class: 'name' }, h('i', { class: 'dot ' + cls }), ' ', name), h('td', { class: 'num' }, size(n)), h('td', { class: 'quiet small' }, why))))),
+    idleButton(),
     git,
     away.map(c => h('p', { class: 'msg warning' }, icon('warn'), `The NuGet package cache of ${c.repos.join(', ')} is at ${c.folder}, on another drive. A build copies each package file it uses into every project’s output in full, `
       + 'while from a cache on the Dev Drive it would clone them. Moving it writes a NuGet.Config at the root of the Dev Drive, which affects only builds on that drive, and copies in the packages the repos use.')),
