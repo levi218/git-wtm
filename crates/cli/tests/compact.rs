@@ -87,3 +87,34 @@ fn the_disk_file_shrinks_without_admin_rights() {
     config(&e, "gc_interval_seconds = 100000");
     e.check_consistent();
 }
+
+/// Two daemons with their own settings that manage the same drive (another WTM_HOME, a test run, a
+/// daemon left over from an earlier version) must not take it offline at the same time.
+#[test]
+#[ignore]
+fn two_daemons_never_compact_the_same_drive_at_once() {
+    let tmp = std::env::temp_dir().join("wtm-tests");
+    let mut a = Env::with_home("compact-a", 200 * MB, tmp.join("compact-a-home"));
+    let mut b = Env::with_home("compact-b", 200 * MB, tmp.join("compact-b-home"));
+    for e in [&mut a, &mut b] {
+        config(e, "gc_interval_seconds = 100000");
+        e.cwd = Some(e.home.clone()); // nothing of the test itself on the drive
+    }
+    let t = Instant::now();
+    let (ra, rb, b_took) = std::thread::scope(|s| {
+        let ja = s.spawn(|| a.run(&["drive", "compact"]));
+        std::thread::sleep(Duration::from_secs(3));
+        let tb = Instant::now();
+        let rb = b.run(&["drive", "compact"]);
+        let took = tb.elapsed();
+        (ja.join().unwrap(), rb, took)
+    });
+    let say = |o: &std::process::Output| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    println!("A ({:.0} s): {}\nB ({:.0} s): {}", t.elapsed().as_secs_f64(), say(&ra), b_took.as_secs_f64(), say(&rb));
+    assert!(ra.status.success(), "the first compaction works: {}", say(&ra));
+    assert!(!rb.status.success() && say(&rb).contains("already"), "the second is refused: {}", say(&rb));
+    assert!(b_took < Duration::from_secs(10), "and at once, not after waiting for the first");
+    assert!(std::path::Path::new(r"W:\").exists(), "the drive is back");
+    a.stop();
+    b.stop();
+}
