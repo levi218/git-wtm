@@ -74,10 +74,6 @@ enum Cmd {
         /// With --finalize: rename the old folder to <name>.wtm-backup
         #[arg(long)]
         rename_old: bool,
-        /// If git fsck finds problems in the copy that the original has too, fix them in the copy by
-        /// dropping the reflog entries and refs that point at missing objects. Your folder isn't changed
-        #[arg(long)]
-        repair: bool,
     },
     /// Look at a repo without changing anything
     Inspect { path: Option<PathBuf> },
@@ -291,7 +287,7 @@ fn run(cli: Cli) -> Result<()> {
     let show = |v: Value| println!("{}", serde_json::to_string_pretty(&v).unwrap());
     let pid = Some(std::process::id());
     match cli.cmd {
-        Cmd::Setup { path, root, new_drive, letter, size_gb, expandable, base, migrate, quota_gb, idle_hours, main, no_hooks, keep_packages, dry_run, yes, undo, finalize, rename_old, repair } => {
+        Cmd::Setup { path, root, new_drive, letter, size_gb, expandable, base, migrate, quota_gb, idle_hours, main, no_hooks, keep_packages, dry_run, yes, undo, finalize, rename_old } => {
             let path = cow::clean(&path.unwrap_or(here()?));
             if undo {
                 let v: Vec<String> = call(&Request::SetupUndo { source: path })?;
@@ -316,7 +312,7 @@ fn run(cli: Cli) -> Result<()> {
             let choices = Choices {
                 source: i.path.clone(), drive, root, dest: None, goldens: base, migrate: migrate.iter().map(|p| cow::clean(p)).collect(),
                 quota_gb, idle_hours, install_hooks: !no_hooks,
-                main, settings: None, packages: !keep_packages, repair,
+                main, settings: None, packages: !keep_packages,
             };
             let p: Plan = call(&Request::SetupPlan { choices: choices.clone() })?;
             println!("\nPlan (needs about {} on the Dev Drive):", gb(p.estimate_bytes));
@@ -348,7 +344,7 @@ fn run(cli: Cli) -> Result<()> {
                 let end = job.is_finished();
                 for s in ipc::call_running::<Vec<Step>>(&Request::SetupProgress).unwrap_or_default() {
                     if s.state != "waiting" && said.insert((s.id.clone(), s.state.clone())) {
-                        println!("[{}] {} {}", s.state, s.title, s.detail);
+                        println!("{}[{}] {} {}", if s.sub { "    " } else { "" }, s.state, s.title, s.detail);
                     }
                 }
                 if end { break }
