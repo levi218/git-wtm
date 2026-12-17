@@ -28,7 +28,7 @@ pub struct Golden {
     /// building | ready | retired
     pub state: String,
     pub created: i64,
-    /// Why its build commands failed. Only in the answer to the request that ran them.
+    /// Why its build commands failed: in the answer to the request that ran them, and in `status`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// Commits its branch has that it doesn't. Only in `status`.
@@ -273,6 +273,13 @@ impl Registry {
         let c = self.c();
         c.execute("UPDATE worktree SET exclusive=?, shared=?, measured=? WHERE id=?",
             params![u.exclusive as i64, u.shared as i64, now, id])?;
+        Ok(())
+    }
+
+    /// Have the repo's worktrees measured again at the next chance, keeping the old numbers till then.
+    pub fn stale_usage(&self, repo: &str) -> Result<()> {
+        let c = self.c();
+        c.execute("UPDATE worktree SET measured=0 WHERE repo=? AND state='active' AND measured IS NOT NULL", [repo])?;
         Ok(())
     }
 

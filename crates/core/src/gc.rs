@@ -79,30 +79,33 @@ impl Engine {
         let mut keep: Vec<Worktree> = vec![];
         for mut w in all {
             let Some(r) = repo(&w.repo) else { continue };
+            // Pinned or in use: it stays whatever its activity, so don't read its whole tree to find out.
+            if !free_to_go(&w) {
+                keep.push(w);
+                continue;
+            }
             let idle = (r.settings.idle_hours.unwrap_or(c.idle_hours) * 3600.0) as i64;
             let grace = (c.session_grace_minutes * 60.0) as i64;
             let recent = (c.evict_grace_minutes * 60.0) as i64;
-            let ended = w.session_ended.filter(|t| now - t >= grace);
+            let ended = w.session_ended.filter(|t| c.remove_after_session && now - t >= grace);
             // Looking for file writes reads the whole tree, so only do it when the cheap checks say "old".
             let quiet = now - w.last_activity >= recent.min(idle);
             if quiet || ended.is_some() {
                 w.last_activity = self.activity(&w);
                 self.reg().touch(w.id, w.last_activity)?;
             }
-            if free_to_go(&w) {
-                // Work after the session's end means a person took over.
-                if ended.is_some_and(|t| w.last_activity <= t + 60) {
-                    plan(&w, r, "its Claude session ended".into(), &mut out);
-                    continue;
-                }
-                if now - w.last_activity >= idle {
-                    plan(&w, r, format!("idle for {} h", (now - w.last_activity) / 3600), &mut out);
-                    continue;
-                }
-                if now - w.last_activity >= recent && self.merged(r, &w) {
-                    plan(&w, r, format!("merged into {}", r.main_branch), &mut out);
-                    continue;
-                }
+            // Work after the session's end means a person took over.
+            if ended.is_some_and(|t| w.last_activity <= t + 60) {
+                plan(&w, r, "its Claude session ended".into(), &mut out);
+                continue;
+            }
+            if now - w.last_activity >= idle {
+                plan(&w, r, format!("idle for {} h", (now - w.last_activity) / 3600), &mut out);
+                continue;
+            }
+            if now - w.last_activity >= recent && self.merged(r, &w) {
+                plan(&w, r, format!("merged into {}", r.main_branch), &mut out);
+                continue;
             }
             keep.push(w);
         }
@@ -362,6 +365,7 @@ impl Engine {
             (s.free, s.total) = crate::compact::real_space(&c)?;
         }
         let wts = self.reg().worktrees()?;
+        let logs = self.reg().logs(500)?;
         for r in self.reg().repos()? {
             let own: Vec<u64> = wts.iter().filter(|w| w.repo == r.id).filter_map(|w| w.exclusive).collect();
             let exclusive: u64 = own.iter().sum();
@@ -375,6 +379,17 @@ impl Engine {
                 g.behind = git::branch_tip(&r.path, &g.branch).ok()
                     .and_then(|tip| git::run(&r.path, &["rev-list", "--count", &format!("{}..{tip}", g.commit)]).ok()?.parse().ok());
                 g.spares = Some(self.spare_count(&r, g));
+                // Its build failed when it was made: new worktrees start with incomplete build output.
+                let pre = format!("{} {}: ", r.name, g.branch);
+                g.note = logs.iter().take_while(|l| l.time >= g.created).find(|l| l.action == "golden-build-failed" && l.detail.starts_with(&pre))
+                    .map(|l| l.detail[pre.len()..].to_string());
+            }
+            // Every few seconds from the app, so no git process: the main checkout holds the git folder.
+            let d = r.path.join(".git");
+            let locks = git::stale_locks(&d);
+            let git_locks: Vec<String> = locks.iter().map(|l| l.0.clone()).collect();
+            if !locks.is_empty() {
+                s.alerts.push(format!("{}: {}", r.name, git::locks_text(&d, &locks)));
             }
             let strays = self.strays(&r, &wts).unwrap_or_default();
             if !strays.is_empty() {
@@ -394,6 +409,7 @@ impl Engine {
             s.repos.push(RepoStatus {
                 goldens,
                 strays,
+                git_locks,
                 fetched: Some(mtime(&r.path.join(".git").join("FETCH_HEAD"))).filter(|t| *t > 0),
                 worktrees: wts.iter().filter(|w| w.repo == r.id).map(|w| Worktree { health: Some(self.health(w)), ..w.clone() }).collect(),
                 exclusive, quota,
@@ -402,6 +418,7 @@ impl Engine {
             });
         }
         s.exclusive = s.repos.iter().map(|r| r.exclusive).sum();
+        s.breakdown = self.breakdown.lock().unwrap().clone();
         s.trash = self.reg().trash()?;
         if s.error.is_none() {
             if let Some(d) = crate::compact::status(self)?.filter(|d| (d.host_free as f64) < c.host_floor_gb * GB) {
@@ -426,6 +443,9 @@ pub struct Status {
     pub alerts: Vec<String>,
     pub repos: Vec<RepoStatus>,
     pub trash: Vec<crate::registry::TrashItem>,
+    /// What takes the rest of the drive. None until the background loop has measured it.
+    #[serde(default)]
+    pub breakdown: Option<crate::usage::Breakdown>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -443,6 +463,9 @@ pub struct RepoStatus {
     /// When the repo was last fetched.
     #[serde(default)]
     pub fetched: Option<i64>,
+    /// Stale lock files that keep git from cleaning up.
+    #[serde(default)]
+    pub git_locks: Vec<String>,
 }
 
 /// A worktree git has for a repo but wtm didn't make. It's a full checkout, not a clone.

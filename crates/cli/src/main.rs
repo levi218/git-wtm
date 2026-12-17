@@ -58,6 +58,9 @@ enum Cmd {
         main: Option<String>,
         #[arg(long)]
         no_hooks: bool,
+        /// Leave the NuGet package cache where it is, even if it's on another drive
+        #[arg(long)]
+        keep_packages: bool,
         /// Only show the plan
         #[arg(long)]
         dry_run: bool,
@@ -121,6 +124,21 @@ enum Cmd {
         #[arg(long)]
         measure: bool,
     },
+    /// The NuGet package cache: where it is, or move it to the Dev Drive
+    #[command(subcommand)]
+    Packages(PackagesCmd),
+    /// Make build output files that equal a file in the package cache share its blocks
+    #[command(alias = "relink")]
+    Dedupe {
+        /// Only count what it would give back
+        #[arg(long)]
+        dry_run: bool,
+        /// Worktrees too, not only main checkouts and base checkouts
+        #[arg(long)]
+        worktrees: bool,
+    },
+    /// Let git clean up a repo's object store: delete stale cleanup locks, merge small packs
+    GitMaintenance { repo: Option<String> },
     /// Remove idle, finished and over-quota worktrees
     Gc {
         #[arg(long)]
@@ -198,6 +216,13 @@ enum DriveCmd {
     Resize { size_gb: u64 },
 }
 #[derive(Subcommand)]
+enum PackagesCmd {
+    /// Where each repo's package cache is
+    Show,
+    /// Write <drive>:\NuGet.Config so NuGet keeps packages on the Dev Drive, and copy in what the repos use
+    Move,
+}
+#[derive(Subcommand)]
 enum ArchiveCmd {
     List,
     Restore { id: i64, #[arg(long)] name: Option<String> },
@@ -262,7 +287,7 @@ fn run(cli: Cli) -> Result<()> {
     let show = |v: Value| println!("{}", serde_json::to_string_pretty(&v).unwrap());
     let pid = Some(std::process::id());
     match cli.cmd {
-        Cmd::Setup { path, root, new_drive, letter, size_gb, expandable, base, migrate, quota_gb, idle_hours, main, no_hooks, dry_run, yes, undo, finalize, rename_old } => {
+        Cmd::Setup { path, root, new_drive, letter, size_gb, expandable, base, migrate, quota_gb, idle_hours, main, no_hooks, keep_packages, dry_run, yes, undo, finalize, rename_old } => {
             let path = cow::clean(&path.unwrap_or(here()?));
             if undo {
                 let v: Vec<String> = call(&Request::SetupUndo { source: path })?;
@@ -287,7 +312,7 @@ fn run(cli: Cli) -> Result<()> {
             let choices = Choices {
                 source: i.path.clone(), drive, root, dest: None, goldens: base, migrate: migrate.iter().map(|p| cow::clean(p)).collect(),
                 quota_gb, idle_hours, install_hooks: !no_hooks,
-                main, settings: None,
+                main, settings: None, packages: !keep_packages,
             };
             let p: Plan = call(&Request::SetupPlan { choices: choices.clone() })?;
             println!("\nPlan (needs about {} on the Dev Drive):", gb(p.estimate_bytes));
@@ -430,6 +455,36 @@ fn run(cli: Cli) -> Result<()> {
                 for m in &r.recent {
                     println!("{:>7}  {:<13} {:>8}  {} {}{}", age(m.time), m.op, secs(m.ms), m.repo, m.subject, if m.ok { String::new() } else { format!("  FAILED: {}", m.detail) });
                 }
+            }
+        }
+        Cmd::Packages(PackagesCmd::Show) => {
+            let v: Vec<wtm_core::packages::Cache> = call(&Request::Packages)?;
+            if js { show(json!(v)) } else {
+                if v.is_empty() { println!("No enrolled repo uses NuGet") }
+                for c in &v {
+                    println!("{}  {}  ({})", c.folder.display(), if c.on_drive { "on the Dev Drive" } else { "NOT on the Dev Drive: builds copy package files in full; run wtm packages move" }, c.repos.join(", "));
+                }
+            }
+        }
+        Cmd::Packages(PackagesCmd::Move) => {
+            let m: wtm_core::packages::Moved = call(&Request::PackagesMove)?;
+            if js { show(json!(m)) } else {
+                println!("{} now keeps packages in {}; {} packages ({}) copied in", m.config.display(), m.folder.display(), m.packages, gb(m.bytes));
+                for n in &m.notes { println!("Note: {n}") }
+                println!("Build output made from now on clones package files. For trees built before, run: wtm dedupe");
+            }
+        }
+        Cmd::Dedupe { dry_run, worktrees } => {
+            let r: wtm_core::packages::Relinked = call(&Request::Relink { dry_run, worktrees })?;
+            if js { show(json!(r)) } else {
+                println!("{} {} files ({}) share their blocks with the package cache{}", if dry_run { "Would make" } else { "Made" }, r.files, gb(r.bytes), if r.skipped > 0 { format!("; {} were in use or changed and stay as they are", r.skipped) } else { String::new() });
+            }
+        }
+        Cmd::GitMaintenance { repo } => {
+            let t: wtm_core::usage::Tidied = call(&Request::GitMaintenance { repo: repo_key(repo)? })?;
+            if js { show(json!(t)) } else {
+                for l in &t.locks { println!("Deleted the stale {l}") }
+                println!("{}: {} pack files ({}) now {} ({})", t.repo, t.packs_before.unwrap_or(0), gb(t.bytes_before), t.packs_after.unwrap_or(0), gb(t.bytes_after));
             }
         }
         Cmd::Pin { name, repo } => call::<Value>(&Request::Pin { id: find(&name, repo)?.id, on: true }).map(|_| ())?,
@@ -594,10 +649,23 @@ fn print_status(s: &Status) {
     if let Some(e) = &s.error { println!("! {e}") }
     for a in &s.alerts { println!("! {a}") }
     println!("Worktrees use {}; {} of {} free on the drive", gb(s.exclusive), gb(s.free), gb(s.total));
+    if let Some(b) = &s.breakdown {
+        let used = s.total.saturating_sub(s.free);
+        let mut parts = vec![("NuGet cache", b.packages), ("main checkouts", b.checkouts), ("git data", b.git), ("base checkouts", b.bases)];
+        if let Some(m) = b.metadata { parts.push(("file system metadata", m)) }
+        parts.push(("other", b.other(used, s.exclusive)));
+        println!("The rest: {}  (measured {} ago)", parts.iter().map(|(n, v)| format!("{n} {}", gb(*v))).collect::<Vec<_>>().join(", "), age(b.measured));
+        for c in b.caches.iter().filter(|c| !c.on_drive) {
+            println!("! The NuGet cache {} is not on the Dev Drive, so builds copy package files in full; run: wtm packages move", c.folder.display());
+        }
+    }
     for r in &s.repos {
         println!("\n{}  {}", r.repo.name, r.repo.path.display());
         println!("  {} of {} used{}", gb(r.exclusive), r.quota.map_or("no quota".into(), |q| format!("the {} quota", gb(q))), r.fits.map(|n| format!("; about {n} more fit")).unwrap_or_default());
-        for g in &r.goldens { println!("  base {:<20} {} {}", g.branch, &g.commit[..10], if g.state == "ready" { behind(g) } else { g.state.clone() }) }
+        for g in &r.goldens {
+            println!("  base {:<20} {} {}", g.branch, &g.commit[..10], if g.state == "ready" { behind(g) } else { g.state.clone() });
+            if let Some(n) = &g.note { println!("       its build failed, so worktrees start with incomplete build output: {}", n.lines().next().unwrap_or_default()) }
+        }
         for w in &r.worktrees {
             println!("  {:<24} {:>10} own {:>10} shared  {:<7} active {:>6}  {}{}", w.name,
                 w.exclusive.map_or("?".into(), gb), w.shared.map_or("?".into(), gb), w.creator, age(w.last_activity), w.state, if w.pinned { ", pinned" } else { "" });

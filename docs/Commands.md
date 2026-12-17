@@ -16,7 +16,8 @@ still work as `wtm base` and `wtm archive`.
 
 | Command | What it does |
 |---|---|
-| `wtm status` | repos, base checkouts, worktrees, what each one really costs, and whether it is still in use ([Is a worktree done?](Cleanup-rules.md#is-a-worktree-done)) |
+| `wtm status` | repos, base checkouts, worktrees, what each one really costs, whether it is still in use ([Is a worktree done?](Cleanup-rules.md#is-a-worktree-done)), and what takes the rest of the drive |
+| `wtm status --measure` | measure all of that now, and ask git and the pull requests right away, instead of using the background loop's numbers |
 | `wtm fetch` | `git fetch`, so `wtm status` and the app show how many commits each base checkout is behind |
 | `wtm gc --dry-run` | show what housekeeping would remove, and why |
 | `wtm metrics` | how long creating, deleting, base checkout builds and fetches took |
@@ -36,10 +37,14 @@ still work as `wtm base` and `wtm archive`.
 |---|---|
 | `wtm setup --main <solution>` | pick a .NET main solution or project (see [Build output](Build-output.md)) |
 | `wtm repo quota <repo> <GB>` | a repo's worktree space limit (see [Cleanup rules](Cleanup-rules.md)) |
-| `wtm config <key> <value>` | machine settings, such as `clone_threads`, `spare_worktrees`, `away_minutes`, `auto_update` |
+| `wtm config <key> <value>` | machine settings, such as `clone_threads`, `spare_worktrees`, `away_minutes`, `auto_update`, `remove_after_session` |
 | `wtm bench` | times cloning with 4 to 64 threads, to pick `clone_threads` |
 | `wtm install claude` / `wtm uninstall claude` | the hooks in `~/.claude/settings.json` |
 | `wtm update` / `wtm update --check` | install the newest release from GitHub / only look |
+| `wtm packages show` | where each .NET repo's NuGet package cache is, and whether it's on the Dev Drive |
+| `wtm packages move` | keep NuGet packages on the Dev Drive, and copy in the ones the repos use (see [Dev Drive](Dev-Drive.md#package-caches)) |
+| `wtm dedupe [--dry-run] [--worktrees]` | make package files in build output share the cache's blocks |
+| `wtm git-maintenance [--repo <repo>]` | delete stale git cleanup locks and let git merge its packs (see [Dev Drive](Dev-Drive.md#gits-own-cleanup)) |
 
 ## Dev Drive
 

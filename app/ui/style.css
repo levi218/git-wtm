@@ -9,6 +9,9 @@
   --on-accent: light-dark(#ffffff, #10141a);
   --soft: light-dark(#e6effc, #24344a);
   --other: light-dark(#9aa5b4, #5c6672);
+  --base: light-dark(#1f9e89, #3cc3a8);
+  --repo: light-dark(#7b5cd6, #a68cf2);
+  --pkg: light-dark(#c98a12, #e0a83a);
   --good: light-dark(#1a7f37, #57c278);
   --good-bg: light-dark(#e8f6ec, #1a2e21);
   --warn: light-dark(#8a5300, #f0b95b);
@@ -89,6 +92,9 @@ th .explain[data-tip]::after { left: auto; right: 0; transform: none; }
 .seg + .seg { border-left: 1px solid var(--panel); }
 .seg.wt, .dot.wt { background: var(--accent); }
 .seg.other, .dot.other { background: var(--other); }
+.seg.base, .dot.base { background: var(--base); }
+.seg.repo, .dot.repo { background: var(--repo); }
+.seg.pkg, .dot.pkg { background: var(--pkg); }
 .dot.free { background: var(--soft); border: 1px solid var(--line); }
 .legend { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 5px; font-size: 12px; color: var(--quiet); }
 .key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
@@ -111,7 +117,7 @@ progress.full::-webkit-progress-value { background: var(--bad); }
 #side { width: 230px; flex: none; border-right: 1px solid var(--line); padding: 12px; overflow: hidden auto; display: flex; flex-direction: column; gap: 2px; }
 #side button { text-align: left; border-color: transparent; background: none; width: 100%; padding: 7px 10px; gap: 10px; }
 #side button .ic { color: var(--quiet); }
-#side button:hover { background: var(--soft); }
+#side button:hover:not(:disabled) { background: var(--soft); }
 #side button[aria-current=true] { background: var(--soft); }
 #side .repo { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; min-width: 0; }
 #side .repo span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -136,6 +142,8 @@ td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-ali
 td.name { overflow-wrap: anywhere; min-width: 130px; }
 td.acts { text-align: right; padding-top: 3px; padding-bottom: 3px; white-space: nowrap; padding-right: 0; }
 td.acts button.icon { margin-left: 2px; }
+/* Same height as an icon button (16px icon + 6px padding + 1px border, each side), so the text lines up with the row. */
+td.acts .doing { min-height: 30px; }
 td.st-cell { width: 24px; }
 td.health { white-space: nowrap; padding-top: 6px; }
 td.health .hs { display: inline-flex; padding: 2px; margin-right: 2px; border-radius: 6px; vertical-align: middle; }
@@ -147,6 +155,10 @@ td.health button.pr { padding: 2px; color: var(--accent); }
 td.health button.pr.merged, td.health button.pr.closed { color: var(--quiet); }
 .pinned { display: inline-flex; margin-left: 6px; color: var(--accent); vertical-align: -2px; }
 .pinned .ic { width: 14px; height: 14px; display: block; }
+.session { display: inline-flex; margin-left: 6px; color: var(--quiet); vertical-align: -2px; }
+.session.live { color: var(--good); }
+.session.live .ic { fill: currentColor; fill-opacity: .2; }
+.session .ic { width: 14px; height: 14px; display: block; }
 .doing { display: inline-flex; align-items: center; gap: 6px; }
 section { margin-top: 28px; }
 section > h2 { margin-bottom: 8px; }
@@ -193,6 +205,18 @@ section h3 { margin: 22px 0 6px; }
 .msg > .ic { margin-right: 6px; }
 .msg.error { color: var(--bad); }
 .msg.doing { display: flex; }
+
+/* ---- ways to free space: text on the left, its button on the right ---- */
+.actions { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin: 14px 0; }
+h3 + .actions { margin-top: 0; }
+.action { display: flex; align-items: center; gap: 16px; padding: 12px 14px; border-top: 1px solid var(--line); }
+.action:first-child { border-top: none; }
+.action.warn { background: var(--warn-bg); box-shadow: inset 3px 0 var(--warn); }
+.action-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.action-title { font-weight: 500; display: flex; align-items: center; gap: 6px; }
+.action.warn .action-title { color: var(--warn); }
+.action-title .ic { width: 15px; height: 15px; flex: none; }
+.action > button { flex: none; white-space: nowrap; }
 
 /* ---- dialog ---- */
 dialog { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; width: min(460px, 90vw); }

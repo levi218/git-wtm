@@ -57,6 +57,14 @@ pub enum Request {
     GetConfig,
     SetConfig { config: Config },
     Inspect { path: PathBuf },
+    /// The NuGet package caches the repos use.
+    Packages,
+    /// Put the NuGet package cache on the Dev Drive and fill it with what the repos use.
+    PackagesMove,
+    /// Make build output files that equal a package cache file share its blocks.
+    Relink { dry_run: bool, worktrees: bool },
+    /// Delete stale git cleanup locks and let git merge its packs.
+    GitMaintenance { repo: String },
     QuotaAdvice { choices: Choices, sizes: crate::quota::Sizes },
     SetupPlan { choices: Choices },
     SetupRun { choices: Choices },
@@ -160,6 +168,8 @@ pub fn serve(eng: Arc<Engine>) -> Result<()> {
         if h == INVALID_HANDLE_VALUE { Err(cow::os_err("open the daemon pipe")) } else { Ok(h) }
     };
     let mut h = pipe(true).context("is another wtm daemon running?")?;
+    // Which daemon wrote what, when several share a log or a drive.
+    eprintln!("daemon {} started, version {}, settings in {}", std::process::id(), env!("CARGO_PKG_VERSION"), home().display());
     crate::update::cleanup();
     // Clients can connect from here on, and wait until recovery is through.
     if let Err(e) = eng.recover() {
@@ -247,6 +257,9 @@ fn background(eng: &Arc<Engine>) {
         let _ = eng.measure_all(300);
         let _ = eng.measure_strays(600);
         let _ = eng.check_all(120);
+        if let Err(e) = eng.measure_breakdown(1800) {
+            eprintln!("breakdown: {e:#}");
+        }
         if let Err(e) = eng.trim_spares() {
             eprintln!("spares: {e:#}");
         }
@@ -282,6 +295,7 @@ fn dispatch(e: &Arc<Engine>, q: Request) -> Result<Value> {
         Measure => {
             e.measure_all(0)?;
             e.check_all(0)?;
+            e.measure_breakdown(0)?;
             json!(e.status()?)
         }
         Logs { n } => json!(e.reg().logs(n)?),
@@ -356,6 +370,27 @@ fn dispatch(e: &Arc<Engine>, q: Request) -> Result<Value> {
             json!(null)
         }
         Inspect { path } => json!(inspect::inspect(&path, Some(e))?),
+        Packages => json!(crate::packages::caches(e)?),
+        PackagesMove => {
+            let root = e.root()?;
+            let mut trees = vec![];
+            for r in e.reg().repos()?.into_iter().filter(|r| inspect::is_dotnet(&r.path)) {
+                trees.push(r.path.clone());
+                trees.extend(e.base_trees(&r)?);
+            }
+            let m = crate::packages::move_to_drive(&root, &trees)?;
+            e.log("packages", &format!("NuGet cache at {}, {} packages copied in", m.folder.display(), m.packages));
+            *e.breakdown.lock().unwrap() = None;
+            json!(m)
+        }
+        GitMaintenance { repo } => json!(e.git_maintenance(&repo)?),
+        Relink { dry_run, worktrees } => {
+            let r = e.relink(dry_run, worktrees)?;
+            if !dry_run {
+                *e.breakdown.lock().unwrap() = None;
+            }
+            json!(r)
+        }
         SetupPlan { choices } => json!(setup::plan(e, &choices)?),
         SetupRun { choices } => json!(setup::run(e, &choices)?),
         SetupProgress => json!(setup::progress()),

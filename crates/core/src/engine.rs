@@ -46,6 +46,8 @@ pub struct Engine {
     pub(crate) stray_sizes: Mutex<HashMap<String, (cow::Usage, bool, i64)>>,
     /// What git and GitHub say about each worktree; see health.rs.
     pub(crate) health: Mutex<crate::health::Cache>,
+    /// What takes the drive's space besides worktrees. Slow to measure, so the background loop does it.
+    pub(crate) breakdown: Mutex<Option<crate::usage::Breakdown>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -151,6 +153,7 @@ impl Engine {
             backend: Mutex::new(None),
             stray_sizes: Default::default(),
             health: Default::default(),
+            breakdown: Default::default(),
         })
     }
     pub fn now(&self) -> i64 {
@@ -811,6 +814,8 @@ impl Engine {
         self.drop_branch(r, w);
         self.reg.set_state(w.id, "removed")?;
         failpoint("marked-removed");
+        // Blocks it shared with the others are theirs alone now, so their sizes went up.
+        self.reg.stale_usage(&r.id)?;
         cow::remove_tree(staged)
     }
 
