@@ -34,6 +34,8 @@ pub struct Choices {
     /// The solution or project to build in each golden. Optional: goldens take over existing output.
     pub main: Option<String>,
     pub settings: Option<RepoSettings>,
+    /// Put the NuGet package cache on the Dev Drive, so build output clones package files.
+    pub packages: bool,
 }
 
 impl Choices {
@@ -81,6 +83,8 @@ struct Journal {
     root_before: PathBuf,
     root_set: bool,
     hooks_installed: bool,
+    /// The NuGet.Config at the drive's root was written or changed.
+    packages_moved: bool,
     finalized: bool,
     bench: Vec<String>,
 }
@@ -188,6 +192,16 @@ pub fn plan(eng: &Engine, c: &Choices) -> Result<Plan> {
     }
     if quota_gb < gb(advice.rebuilt_bytes) {
         warnings.push(format!("Worktree space limit: a worktree that rebuilds everything takes about {:.1} GB, more than the {quota_gb} GB limit", gb(advice.rebuilt_bytes)));
+    }
+    let packages_elsewhere = i.packages.as_ref().is_some_and(|p| !same_drive(p, &c.root));
+    if c.packages && packages_elsewhere {
+        let vol = c.root.ancestors().last().unwrap_or(&c.root).to_path_buf();
+        v.push(step("packages", "Put the NuGet package cache on the Dev Drive".into(), vec![
+            format!("write {} with globalPackagesFolder {}", vol.join("NuGet.Config").display(), vol.join(".nuget").join("packages").display()),
+            "copy the packages the repo restored last (from its obj/project.assets.json files) into it".into()], false));
+    } else if packages_elsewhere {
+        warnings.push(format!("NuGet package cache: it is at {}, on another drive, so every build copies package files in full instead of cloning them. \
+            Choose to put it on the Dev Drive, or run 'wtm packages move' later", i.packages.as_ref().unwrap().display()));
     }
     let mut enroll = vec![format!("wtm enroll {}", dest.display()), format!("wtm repo quota {} {quota_gb}", dest.file_name().unwrap_or_default().to_string_lossy())];
     enroll.extend(eng.git_settings().iter().map(|(k, x)| format!("git config --local {k} {x}")));
@@ -315,6 +329,17 @@ fn run_step(eng: &Engine, c: &Choices, j: &mut Journal, s: &Step) -> Result<Stri
             r.settings.quota_gb = c.quota_gb.or(r.settings.quota_gb);
             eng.reg().put_repo(&r)?;
         }
+        "packages" => {
+            let trees = [j.dest.clone()];
+            j.packages_moved = true;
+            save(j)?;
+            let m = crate::packages::move_to_drive(&c.root, &trees)?;
+            let mut d = format!("{} packages ({:.1} GB) copied to {}", m.packages, m.bytes as f64 / GB as f64, m.folder.display());
+            for n in m.notes {
+                d += &format!("; note: {n}");
+            }
+            return Ok(d);
+        }
         "golden" => {
             if let Some(n) = eng.refresh_golden(&j.dest.to_string_lossy(), arg)?.note {
                 return Ok(format!("made, but the build failed: {}", n.lines().next().unwrap_or_default()));
@@ -347,7 +372,17 @@ fn first_difference(a: &str, b: &str) -> String {
 fn copy_repo(from: &Path, to: &Path) -> Result<()> {
     cow::copy_tree(from, to)?;
     cow::remove_tree(&to.join(".git").join("worktrees"))?;
+    // Nothing runs in the copy yet, so a lock in it is a leftover, and would stop git's cleanup there.
+    for l in git::CLEANUP_LOCKS {
+        let _ = std::fs::remove_file(to.join(".git").join(l));
+    }
     Ok(())
+}
+
+/// Whether two paths are on the same drive letter. Works before a new drive exists.
+fn same_drive(a: &Path, b: &Path) -> bool {
+    let l = |p: &Path| p.to_string_lossy().chars().next().map(|c| c.to_ascii_uppercase());
+    l(a).is_some() && l(a) == l(b)
 }
 
 fn migrate(eng: &Engine, j: &Journal, w: &Path) -> Result<()> {
@@ -437,6 +472,10 @@ pub fn undo(eng: &Engine, source: &Path) -> Result<Vec<String>> {
     if j.hooks_installed {
         hooks::uninstall()?;
         out.push("removed the Claude Code hooks".into());
+    }
+    if j.packages_moved && cow::volume_root(&j.choices.root).is_ok() {
+        crate::packages::restore_config(&j.choices.root)?;
+        out.push("put back the NuGet settings; the package cache on the Dev Drive stays".into());
     }
     let mut kept = false;
     if let Some(r) = repo {

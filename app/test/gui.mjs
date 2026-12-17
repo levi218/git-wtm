@@ -227,7 +227,7 @@ try {
       await click('Start with Windows'); await has('On. Worktree Manager starts in the tray'); await click('Don’t start with Windows'); await has('Off. Cleanup runs');
     }
   });
-  await step('clean up: plan, then nothing to do', async () => { await js(`go({ page: 'repo', id: S.repos[0].repo.id })`); await click('Clean up'); await has('Nothing to delete'); await shot('16-nothing-to-delete'); });
+  await step('clean up: plan, then nothing to do', async () => { await js(`go({ page: 'machine' })`); await click('Delete idle worktrees'); await has('Nothing to delete'); await shot('16-nothing-to-delete'); });
   await step('dark and narrow', async () => {
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }); await sleep(8200); await shot('12-dark');
     await send('Emulation.setDeviceMetricsOverride', { width: 760, height: 480, deviceScaleFactor: 1, mobile: false }); await sleep(200);
