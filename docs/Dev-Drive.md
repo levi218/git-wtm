@@ -82,7 +82,8 @@ A stale `objects\maintenance.lock` or `gc.pid` in a repo's `.git` folder, such a
 that died or copied along with the folder, stops git from cleaning up its object store, and packs
 pile up. wtm warns about one in the app and in `wtm status`, and setup leaves them out of the copy.
 
-**Clean up git data** in the app (next to that warning, or to one about many pack files) and
+**Clean up git data** under **Settings → What uses the Dev Drive** (shown for a repo with such a lock
+or many pack files) and
 `wtm git-maintenance` delete such locks, unless a git command runs in the repo, and then run
 `git maintenance run --task=loose-objects --task=incremental-repack`. That merges small packs with
 little room besides what it merges; wtm refuses to start it when it could take the drive below

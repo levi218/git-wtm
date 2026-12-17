@@ -179,7 +179,7 @@ function drawTop() {
       setUp && h('button', { onclick: cleanUp, 'data-tip': 'Delete the worktrees the cleanup rules would delete now. You see the list first.', class: 'tip-below tip-end' }, icon('sweep'), 'Clean up')),
     S.error && setUp && h('p', { class: 'alert error' }, icon('error'), named(S.error)),
     S.offline && h('p', { class: 'alert error' }, icon('error'), named(S.error)),
-    S.alerts.filter(a => !strayAlert(a)).map(a => h('p', { class: 'alert' }, icon('warn'), h('span', null, named(a), lockAlertButton(a)))),
+    S.alerts.filter(a => !strayAlert(a)).map(a => h('p', { class: 'alert' }, icon('warn'), named(a))),
     U?.latest && h('p', { class: 'update' }, icon('info'), `${APP} ${U.latest.version} is available. `,
       h('button', { class: 'main', disabled: U.installing, onclick: installUpdate }, U.installing ? 'Updating…' : 'Update and restart'))));
 }
@@ -223,12 +223,6 @@ function strayMark(r) {
   const text = `${plural(n, 'worktree')} not managed by ${APP}${known.length ? ` (${size(bytes)})` : ''}. ${n === 1 ? 'It is a full checkout and is' : 'They are full checkouts and are'} never deleted automatically.`;
   return h('span', { class: 'stray-mark tip-below tip-start', role: 'img', 'aria-label': text, 'data-tip': text }, icon('warn'));
 }
-/** The git cleanup button for an alert about a stale git lock in a repo. */
-function lockAlertButton(a) {
-  const m = /^(.+?): a stale lock keeps git/.exec(a), r = m && S.repos.find(x => x.repo.name === m[1]);
-  return r && [' ', gitButton(r.repo, 'Delete it and clean up')];
-}
-
 /** Lets git clean up the repo's object store: stale locks first, then it merges its packs. */
 function gitButton(repo, text = 'Clean up git data') {
   const busy = working.has('git' + repo.id);
@@ -527,7 +521,7 @@ function spaceSection() {
     ...(b.caches.length ? [['pkg', 'NuGet package cache', b.packages, b.caches.some(c => c.on_drive) ? 'On the Dev Drive.' : 'Not on the Dev Drive, so it takes no space here, but each build copies package files in full.']] : []),
     ['other', 'File system metadata', b.metadata || 0, 'ReFS’s own bookkeeping: about 1 GB per copy of a tree of 200,000 files, even when the copy shares all its data.'],
     ['other', 'Other', rest(b), `The archive, worktrees not managed by ${APP}, sizes not measured yet, and other files.`]];
-  const packs = b.repos.filter(r => r.packs > 100);
+  const untidy = S.repos.filter(r => r.git_locks?.length || packsOf(r.repo.id) > 100);
   const away = b.caches.filter(c => !c.on_drive), on = b.caches.filter(c => c.on_drive);
   const measuring = working.has('measure');
   return h('section', null, h('div', { class: 'section-head' }, h('h2', null, 'What uses the Dev Drive'),
@@ -536,11 +530,10 @@ function spaceSection() {
     h('p', { class: 'quiet small' }, 'A block several of these share counts once, for the first of them in this list after the worktrees.'),
     h('table', null, h('tbody', null, rows.map(([cls, name, n, why]) => h('tr', null,
       h('td', { class: 'name' }, h('i', { class: 'dot ' + cls }), ' ', name), h('td', { class: 'num' }, size(n)), h('td', { class: 'quiet small' }, why))))),
-    packs.map(p => {
-      const r = S.repos.find(x => x.repo.id === p.id);
-      return h('div', { class: 'msg warning' }, icon('warn'), h('div', null, `${p.name}: git has ${p.packs} pack files, so it hasn’t cleaned up in a while.`,
-        r && h('div', { class: 'buttons' }, gitButton(r.repo))));
-    }),
+    untidy.map(r => h('div', { class: 'msg warning' }, icon('warn'), h('div', null, `${r.repo.name}: ` + (r.git_locks?.length
+      ? `a stale ${r.git_locks.join(' and ')} in the repo’s .git folder stops git from cleaning up its object store.`
+      : `git has ${packsOf(r.repo.id)} pack files, so it hasn’t cleaned up in a while.`),
+      h('div', { class: 'buttons' }, gitButton(r.repo))))),
     away.map(c => h('p', { class: 'msg warning' }, icon('warn'), `The NuGet package cache of ${c.repos.join(', ')} is at ${c.folder}, on another drive. A build copies each package file it uses into every project’s output in full, `
       + 'while from a cache on the Dev Drive it would clone them. Moving it writes a NuGet.Config at the root of the Dev Drive, which affects only builds on that drive, and copies in the packages the repos use.')),
     (away.length > 0 || on.length > 0) && h('div', { class: 'buttons' },
