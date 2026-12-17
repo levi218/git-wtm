@@ -83,6 +83,9 @@ fs.mkdirSync(path.join(src, 'src', 'Shop.Part00', 'bin'), { recursive: true });
 fs.writeFileSync(path.join(src, 'src', 'Shop.Part00', 'bin', 'Shop.Part00.dll'), Buffer.alloc(3 << 20, 1));
 git(src, 'worktree', 'add', '-q', '-b', 'feature/checkout', path.join(tmp, 'src', 'shop-checkout'));
 fs.writeFileSync(path.join(tmp, 'src', 'shop-checkout', 'notes.txt'), 'not committed\n');
+// An old repo: a branch whose commit is gone, as happens after years of gc. git fsck fails on it,
+// and setup repairs the copy on its own.
+fs.writeFileSync(path.join(src, '.git', 'refs', 'heads', 'old-experiment'), '1234567890123456789012345678901234567890\n');
 const before = git(src, 'status', '--porcelain') + fs.readFileSync(path.join(src, '.git', 'config'), 'utf8');
 fs.writeFileSync(path.join(home, 'config.toml'), `disk_file = '${disk}'\ngc_interval_seconds = 5\n`);
 
@@ -144,6 +147,14 @@ try {
     const sideOff = `[...document.querySelectorAll('#side button')].every(b => b.disabled)`;
     assert(await js(sideOff), 'the side bar is locked while setup runs');
     await has('Finish to keep this setup', 400000); await shot('06-done');
+    // The repair shows as its own row right below the copy, and says what it dropped.
+    const rows = await js(`[...document.querySelectorAll('.steps > li')].map(li => [li.className, li.innerText])`);
+    const at = rows.findIndex(([c]) => c.includes('sub'));
+    assert(at > 0 && rows[at - 1][1].startsWith('Copy the repo'), `the repair row is below the copy: ${JSON.stringify(rows)}`);
+    assert.match(rows[at][1], /Repair git’s data in the copy|Repair git's data in the copy/); assert.match(rows[at][1], /dropped old-experiment/);
+    assert.match(rows[at][0], /done/);
+    await js(`document.querySelectorAll('.steps > li')[${at}].scrollIntoView({ block: 'center' })`); await sleep(300); await shot('06b-repair');
+    await js(`document.querySelector('#main').scrollTop = 0`);
     assert(await js(sideOff), 'the side bar stays locked until Finish or Undo');
     assert(fs.existsSync(env.WTM_CLAUDE_SETTINGS), 'hooks are installed');
     assert.equal(git(src, 'status', '--porcelain') + fs.readFileSync(path.join(src, '.git', 'config'), 'utf8'), before, 'the original folder is unchanged');
@@ -161,6 +172,23 @@ try {
     fs.writeFileSync(path.join(w.path, 'src', 'Shop.Part03', 'C1.cs'), 'namespace X; public class Y {}\n');
     fs.writeFileSync(path.join(status().repos[0].worktrees.find(w => w.name === 'dark-mode').path, 'theme.bin'), Buffer.alloc(40 << 20, 7));
     wtm('status'); await js(`call('measure').then(refresh)`);
+  });
+  await step('sort the worktrees', async () => {
+    const list = `[...document.querySelectorAll('tr[data-name]')].map(r => r.dataset.name).join(' ')`;
+    const order = want => until(`order ${want}`, `${list} === ${JSON.stringify(want)}`, 5000);
+    const made = await js(list), abc = made.split(' ').sort().join(' ');
+    const big = made.split(' ').filter(n => n !== 'dark-mode');
+    await until('sizes', `${row('dark-mode')}?.innerText.includes('MB')`);
+    await click('Sort by worktree'); await order(abc);
+    assert.equal(await js(`(t => t.querySelector('button').getAttribute('aria-label') + ' ' + t.querySelector('.arrow').textContent)(document.querySelector('th[aria-sort="ascending"]'))`), 'Sort by worktree ↑');
+    await click('Sort by worktree'); await order(abc.split(' ').reverse().join(' '));
+    await click('Sort by worktree'); await order(made);
+    await click('Sort by own size'); await until('the largest first', `${list}.startsWith('dark-mode ')`, 5000);
+    await shot('07h-sorted');
+    await js('location.reload()'); await until('the choice is kept', `${list}.startsWith('dark-mode ') && document.querySelector('th[aria-sort="descending"] button')?.getAttribute('aria-label') === 'Sort by own size'`);
+    assert(big.length === made.split(' ').length - 1);
+    await click('Sort by own size'); await until('the smallest first', `${list}.endsWith(' dark-mode')`, 5000);
+    await click('Sort by own size'); await order(made);
   });
   await step('worktrees from Claude Code show their session', async () => {
     const hook = (event, v) => { const r = spawnSync(path.join(bin, 'wtm.exe'), ['hook', 'claude', event], { env, input: JSON.stringify(v), encoding: 'utf8' }); if (r.status) throw new Error(`hook ${event}: ${r.stderr}`); return r.stdout.trim(); };
@@ -236,9 +264,9 @@ try {
   });
   await step('machine settings and hooks', async () => {
     await click('Settings'); await has('Disk file');
-    assert.equal(await js(`document.querySelector('#f-Delete-when-a-Claude-session-ends').checked`), false, 'off by default');
+    assert.equal(await js(`document.querySelector('#f-Delete-when-an-agent-session-ends').checked`), false, 'off by default');
     await js(`[...document.querySelectorAll('h3')].find(e => e.innerText.trim() === 'Cleanup').scrollIntoView({ block: 'start' })`); await shot('11d-cleanup');
-    await click('Delete when a Claude session ends');
+    await click('Delete when an agent session ends');
     await fill('#f-Idle-limit-hours-', '36'); await fill('#f-Away-after-minutes-', '12'); await click('Save'); await sleep(500); await shot('11-machine');
     assert.match(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'), /idle_hours = 36/);
     assert.match(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'), /away_minutes = 12/);
@@ -251,7 +279,9 @@ try {
       await click('Start with Windows'); await has('On. Worktree Manager starts in the tray'); await click('Don’t start with Windows'); await has('Off. Cleanup runs');
     }
   });
-  await step('clean up: plan, then nothing to do', async () => { await js(`go({ page: 'machine' })`); await click('Delete idle worktrees'); await has('Nothing to delete'); await shot('16-nothing-to-delete'); });
+  await step('clean up: plan, then nothing to do', async () => { await js(`go({ page: 'machine' })`); await click('Delete idle worktrees'); await has('Nothing to delete'); await shot('16-nothing-to-delete');
+    // Back to the repo, where the steps after this one start.
+    await js(`go({ page: 'repo', id: S.repos[0].repo.id })`); await until('the New worktree button', `!!document.querySelector('[aria-label="New worktree"]')`); });
   await step('dark and narrow', async () => {
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }); await sleep(8200); await shot('12-dark');
     await send('Emulation.setDeviceMetricsOverride', { width: 760, height: 480, deviceScaleFactor: 1, mobile: false }); await sleep(200);

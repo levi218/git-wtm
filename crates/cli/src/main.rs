@@ -362,7 +362,7 @@ fn run(cli: Cli) -> Result<()> {
                 let end = job.is_finished();
                 for s in ipc::call_running::<Vec<Step>>(&Request::SetupProgress).unwrap_or_default() {
                     if s.state != "waiting" && said.insert((s.id.clone(), s.state.clone())) {
-                        println!("[{}] {} {}", s.state, s.title, s.detail);
+                        println!("{}[{}] {} {}", if s.sub { "    " } else { "" }, s.state, s.title, s.detail);
                     }
                 }
                 if end { break }
