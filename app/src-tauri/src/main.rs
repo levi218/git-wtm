@@ -57,23 +57,35 @@ fn install_update(app: &AppHandle, r: &Release) -> Result<(), String> {
     Ok(())
 }
 
-/// The version running, the newer one if there is one, and whether updates install by themselves.
-#[tauri::command(async)]
-fn update_state(check: bool) -> Value {
-    if check {
-        look_for_update();
-    }
-    let u = UPDATES.lock().unwrap();
-    serde_json::json!({
-        "current": update::current(), "latest": u.latest, "error": u.error, "installing": u.installing,
-        "portable": update::portable(), "auto": wtm_core::config::Config::load().map(|c| c.auto_update).unwrap_or(true),
-    })
+/// Runs blocking work (the daemon, git, reg.exe, a dialog) on a thread of its own. Commands run on a
+/// few shared threads: one waiting on a slow status would hold back the requests of other pages.
+async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tauri::async_runtime::spawn_blocking(f).await.expect("a command panicked")
 }
 
-#[tauri::command(async)]
-fn update_install(app: AppHandle) -> Result<(), String> {
-    let r = UPDATES.lock().unwrap().latest.clone().or_else(look_for_update).ok_or("Worktree Manager is up to date")?;
-    install_update(&app, &r)
+/// The version running, the newer one if there is one, and whether updates install by themselves.
+#[tauri::command]
+async fn update_state(check: bool) -> Value {
+    off(move || {
+        if check {
+            look_for_update();
+        }
+        let u = UPDATES.lock().unwrap();
+        serde_json::json!({
+            "current": update::current(), "latest": u.latest, "error": u.error, "installing": u.installing,
+            "portable": update::portable(), "auto": wtm_core::config::Config::load().map(|c| c.auto_update).unwrap_or(true),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn update_install(app: AppHandle) -> Result<(), String> {
+    off(move || {
+        let r = UPDATES.lock().unwrap().latest.clone().or_else(look_for_update).ok_or("Worktree Manager is up to date")?;
+        install_update(&app, &r)
+    })
+    .await
 }
 
 /// An updated tray app waits for the one it replaces, which would otherwise take its place as the single instance.
@@ -92,75 +104,97 @@ fn wait_for_old() {
 }
 
 /// Forward one request to the daemon. Parsing it here limits the page to the known requests.
-#[tauri::command(async)]
-fn call(request: Value) -> Result<Value, String> {
-    let mut q: Request = serde_json::from_value(request).map_err(|e| e.to_string())?;
-    if let Request::Remove { pid, .. } | Request::RepoRemove { pid, .. } | Request::RemoveStray { pid, .. } = &mut q {
-        *pid = Some(std::process::id());
-    }
-    daemon(&q).map_err(|e| format!("{e:#}"))
+#[tauri::command]
+async fn call(request: Value) -> Result<Value, String> {
+    off(move || {
+        let mut q: Request = serde_json::from_value(request).map_err(|e| e.to_string())?;
+        if let Request::Remove { pid, .. } | Request::RepoRemove { pid, .. } | Request::RemoveStray { pid, .. } = &mut q {
+            *pid = Some(std::process::id());
+        }
+        daemon(&q).map_err(|e| format!("{e:#}"))
+    })
+    .await
 }
 
-#[tauri::command(async)]
-fn pick_folder(app: AppHandle) -> Option<String> {
-    app.dialog().file().blocking_pick_folder().map(|p| p.to_string())
+#[tauri::command]
+async fn pick_folder(app: AppHandle) -> Option<String> {
+    off(move || {
+        app.dialog().file().blocking_pick_folder().map(|p| p.to_string())
+    })
+    .await
 }
 
 /// Open a worktree in Explorer or a terminal. Only folders wtm knows, so the page can't start anything else.
-#[tauri::command(async)]
-fn open_worktree(id: i64, terminal: bool) -> Result<(), String> {
-    let s: Status = daemon(&Request::Status).map_err(|e| format!("{e:#}"))?;
-    let w = s.repos.into_iter().flat_map(|r| r.worktrees).find(|w| w.id == id && w.path.is_dir()).ok_or("this worktree is gone")?;
-    let mut c = if terminal {
-        let mut c = std::process::Command::new("powershell.exe");
-        c.arg("-NoLogo").creation_flags(0x10); // its own console window
-        c
-    } else {
-        let mut c = std::process::Command::new("explorer.exe");
-        c.arg(&w.path);
-        c
-    };
-    // Explorer must not stand in the folder, or it couldn't be removed later.
-    c.current_dir(if terminal { w.path } else { PathBuf::from(r"C:\") }).spawn().map(|_| ()).map_err(|e| e.to_string())
+#[tauri::command]
+async fn open_worktree(id: i64, terminal: bool) -> Result<(), String> {
+    off(move || {
+        let s: Status = daemon(&Request::Status).map_err(|e| format!("{e:#}"))?;
+        let w = s.repos.into_iter().flat_map(|r| r.worktrees).find(|w| w.id == id && w.path.is_dir()).ok_or("this worktree is gone")?;
+        let mut c = if terminal {
+            let mut c = std::process::Command::new("powershell.exe");
+            c.arg("-NoLogo").creation_flags(0x10); // its own console window
+            c
+        } else {
+            let mut c = std::process::Command::new("explorer.exe");
+            c.arg(&w.path);
+            c
+        };
+        // Explorer must not stand in the folder, or it couldn't be removed later.
+        c.current_dir(if terminal { w.path } else { PathBuf::from(r"C:\") }).spawn().map(|_| ()).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Open a worktree's pull request in the browser. Only a GitHub or Azure DevOps address the daemon found for it.
-#[tauri::command(async)]
-fn open_pr(id: i64) -> Result<(), String> {
-    let s: Status = daemon(&Request::Status).map_err(|e| format!("{e:#}"))?;
-    let w = s.repos.into_iter().flat_map(|r| r.worktrees).find(|w| w.id == id).ok_or("this worktree is gone")?;
-    let url = w.health.and_then(|h| h.pr).map(|p| p.url).filter(|u| wtm_core::health::pr_url_ok(u)).ok_or("no pull request is known for it")?;
-    std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &url]).spawn().map(|_| ()).map_err(|e| e.to_string())
+#[tauri::command]
+async fn open_pr(id: i64) -> Result<(), String> {
+    off(move || {
+        let s: Status = daemon(&Request::Status).map_err(|e| format!("{e:#}"))?;
+        let w = s.repos.into_iter().flat_map(|r| r.worktrees).find(|w| w.id == id).ok_or("this worktree is gone")?;
+        let url = w.health.and_then(|h| h.pr).map(|p| p.url).filter(|u| wtm_core::health::pr_url_ok(u)).ok_or("no pull request is known for it")?;
+        std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &url]).spawn().map(|_| ()).map_err(|e| e.to_string())
+    })
+    .await
 }
 
-#[tauri::command(async)]
-fn hooks(install: Option<bool>) -> Result<bool, String> {
-    let r = match install {
-        Some(true) => wtm_core::ipc::wtm_exe().and_then(|e| wtm_core::hooks::install(&e)),
-        Some(false) => wtm_core::hooks::uninstall(),
-        None => Ok(()),
-    };
-    r.map(|_| wtm_core::hooks::installed()).map_err(|e| format!("{e:#}"))
+#[tauri::command]
+async fn hooks(install: Option<bool>) -> Result<bool, String> {
+    off(move || {
+        let r = match install {
+            Some(true) => wtm_core::ipc::wtm_exe().and_then(|e| wtm_core::hooks::install(&e)),
+            Some(false) => wtm_core::hooks::uninstall(),
+            None => Ok(()),
+        };
+        r.map(|_| wtm_core::hooks::installed()).map_err(|e| format!("{e:#}"))
+    })
+    .await
 }
 
 /// The instructions that have Codex make its worktrees with wtm: whether they are in place, and
 /// what installing or removing them did.
-#[tauri::command(async)]
-fn codex(install: Option<bool>) -> Result<Value, String> {
-    let r = match install {
-        Some(true) => wtm_core::ipc::wtm_exe().and_then(|e| {
-            let c: wtm_core::config::Config = daemon(&Request::GetConfig)?;
-            wtm_core::codex::install(&e, &c.root)
-        }),
-        Some(false) => wtm_core::codex::uninstall(),
-        None => Ok(vec![]),
-    };
-    r.map(|lines| serde_json::json!({ "on": wtm_core::codex::installed(), "lines": lines })).map_err(|e| format!("{e:#}"))
+#[tauri::command]
+async fn codex(install: Option<bool>) -> Result<Value, String> {
+    off(move || {
+        let r = match install {
+            Some(true) => wtm_core::ipc::wtm_exe().and_then(|e| {
+                let c: wtm_core::config::Config = daemon(&Request::GetConfig)?;
+                wtm_core::codex::install(&e, &c.root)
+            }),
+            Some(false) => wtm_core::codex::uninstall(),
+            None => Ok(vec![]),
+        };
+        r.map(|lines| serde_json::json!({ "on": wtm_core::codex::installed(), "lines": lines })).map_err(|e| format!("{e:#}"))
+    })
+    .await
 }
 
 /// Start in the tray at sign-in, through the user's own Run key.
-#[tauri::command(async)]
-fn autostart(on: Option<bool>) -> Result<bool, String> {
+#[tauri::command]
+async fn autostart(on: Option<bool>) -> Result<bool, String> {
+    off(move || startup_entry(on)).await
+}
+
+fn startup_entry(on: Option<bool>) -> Result<bool, String> {
     let reg = |a: &[&str]| {
         std::process::Command::new(r"C:\Windows\System32\reg.exe").args(a).creation_flags(0x0800_0000).output().map(|o| o.status.success()).map_err(|e| e.to_string())
     };
@@ -176,7 +210,7 @@ fn autostart(on: Option<bool>) -> Result<bool, String> {
     if !ok {
         return Err("Windows refused to change the startup entry".into());
     }
-    autostart(None)
+    startup_entry(None)
 }
 
 fn show(app: &AppHandle) {

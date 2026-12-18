@@ -129,11 +129,19 @@ async function refresh() {
   try { S = await call('status'); } catch (e) { S = { error: String(e), repos: [], trash: [], alerts: [], exclusive: 0, offline: true }; }
   U = await invoke('update_state', { check: false }).catch(() => null);
   if (!C && !S.offline) await config().catch(() => null);
+  if (held) stale = true; else redraw();
+}
+function redraw() {
   drawTop(); drawSide();
   // Never redraw a page someone is typing in.
   // Not the activity page: its filter would close under the pointer.
   if (view.page === 'repo' || view.page === 'trash') drawMain();
 }
+// A button redrawn between press and release loses the click, so the timed redraw waits for the release.
+// After it, not in it: the click comes right after the release.
+let held = false, stale = false;
+addEventListener('pointerdown', () => { held = true; }, true);
+for (const e of ['pointerup', 'pointercancel']) addEventListener(e, () => { held = false; if (stale) setTimeout(() => { if (!held && stale) { stale = false; redraw(); } }); }, true);
 
 /** From Start until Finish or Undo, the setup's page is the only one: leaving it would lose Finish and Undo. */
 const locked = () => wiz?.step === 'run';
@@ -277,7 +285,10 @@ function drawMain() {
   const pages = { repo: repoPage, activity: activityPage, trash: trashPage, machine: machinePage, settings: settingsPage, wizard: wizardPage };
   const m = $('main'), y = m.scrollTop, n = ++drawn;
   // Some pages load first. One that is slow to load must not cover the page clicked after it.
-  const put = (...c) => { if (n === drawn) m.replaceChildren(...c); };
+  let done = false;
+  const put = (...c) => { done = true; if (n === drawn) m.replaceChildren(...c); };
+  // A page that waits for the daemon says so, or the click would seem to have done nothing.
+  setTimeout(() => { if (!done && n === drawn) m.replaceChildren(h('p', { class: 'msg quiet' }, icon('spinner', 'lead'), 'Loading…')); }, 300);
   Promise.resolve(pages[view.page]()).then(c => { put(...[c].flat(9).filter(x => x != null && x !== false)); if (n === drawn) m.scrollTop = y; }, e => put(h('p', { class: 'msg error' }, named(e))));
 }
 
@@ -934,4 +945,6 @@ const undo = tryTo('Undoing…', async () => {
 });
 
 refresh();
-setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+// Not while the last one waits: slow answers would pile up and hold back the other pages' requests.
+let asking = false;
+setInterval(async () => { if (document.hidden || asking) return; asking = true; try { await refresh(); } finally { asking = false; } }, 5000);
