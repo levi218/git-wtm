@@ -82,7 +82,10 @@ ready-built checkout on a new branch `codex/<task-name>`. Then do the whole task
 command with that path as the working directory, and change only files under it. Don't make git
 worktrees yourself, and don't change the checkout you started in.
 
-- If that fails (the repo isn't one wtm manages, or wtm isn't there), work as you normally would.
+- If it fails with \"Access is denied\" (os error 5), your sandbox blocked wtm: it has to reach its
+  daemon and write in its own folder. wtm is fine; request approval to run the same command outside
+  the sandbox (escalated permissions), and use the path it prints. Don't fall back to this checkout.
+- If it fails otherwise (the repo isn't one wtm manages, or wtm isn't there), work as you normally would.
 - To go on with a task later, run the same command with the same name: it gives the same path back.
 - Questions that change no files need no worktree.
 - Commit your work on the worktree's branch. wtm removes the worktree once it is merged or idle for

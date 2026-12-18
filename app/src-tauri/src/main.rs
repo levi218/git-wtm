@@ -143,6 +143,21 @@ fn hooks(install: Option<bool>) -> Result<bool, String> {
     r.map(|_| wtm_core::hooks::installed()).map_err(|e| format!("{e:#}"))
 }
 
+/// The instructions that have Codex make its worktrees with wtm: whether they are in place, and
+/// what installing or removing them did.
+#[tauri::command(async)]
+fn codex(install: Option<bool>) -> Result<Value, String> {
+    let r = match install {
+        Some(true) => wtm_core::ipc::wtm_exe().and_then(|e| {
+            let c: wtm_core::config::Config = daemon(&Request::GetConfig)?;
+            wtm_core::codex::install(&e, &c.root)
+        }),
+        Some(false) => wtm_core::codex::uninstall(),
+        None => Ok(vec![]),
+    };
+    r.map(|lines| serde_json::json!({ "on": wtm_core::codex::installed(), "lines": lines })).map_err(|e| format!("{e:#}"))
+}
+
 /// Start in the tray at sign-in, through the user's own Run key.
 #[tauri::command(async)]
 fn autostart(on: Option<bool>) -> Result<bool, String> {
@@ -183,7 +198,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![call, pick_folder, open_worktree, open_pr, hooks, autostart, update_state, update_install])
+        .invoke_handler(tauri::generate_handler![call, pick_folder, open_worktree, open_pr, hooks, codex, autostart, update_state, update_install])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open Worktree Manager", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;

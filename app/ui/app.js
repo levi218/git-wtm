@@ -568,6 +568,7 @@ const removeRepo = r => act(async () => {
 async function machinePage() {
   const c = await call('get_config'); C = c;
   const on = await invoke('hooks', { install: null }).catch(() => false);
+  const codex = (await invoke('codex', { install: null }).catch(() => null))?.on;
   const start = await invoke('autostart', { on: null }).catch(() => null);
   const d = await call('drive_status').catch(() => null);
   const u = await invoke('update_state', { check: false }).catch(() => null);
@@ -615,7 +616,13 @@ async function machinePage() {
           c.auto_update ? 'Only announce new releases' : 'Install new releases by themselves'))),
     h('section', null, h('h2', null, 'Claude Code'),
       h('p', { class: 'quiet' }, on ? `Hooks installed. Claude Code makes and removes its worktrees through ${APP}.` : 'Hooks not installed. Claude Code makes plain git worktrees.'),
-      h('div', { class: 'buttons' }, h('button', { onclick: async () => { try { await invoke('hooks', { install: !on }); } catch (e) { fail(e); } drawMain(); } }, on ? 'Uninstall hooks' : 'Install hooks')))];
+      h('div', { class: 'buttons' }, h('button', { onclick: async () => { try { await invoke('hooks', { install: !on }); } catch (e) { fail(e); } drawMain(); } }, on ? 'Uninstall hooks' : 'Install hooks'))),
+    codex != null && h('section', null, h('h2', null, 'Codex'),
+      h('p', { class: 'quiet' }, codex ? `Instructions installed. Codex makes its worktrees with ${APP}; start Codex app tasks in Local mode.` : 'Instructions not installed. Codex works in the checkout it starts in, or makes full checkouts of its own.'),
+      h('div', { class: 'buttons' }, h('button', { onclick: async () => {
+        try { const r = await invoke('codex', { install: !codex }); if (r.lines.length) toast(r.lines.join('\n')); } catch (e) { fail(e); }
+        drawMain();
+      } }, codex ? 'Uninstall instructions' : 'Install instructions')))];
 }
 
 /** What takes the space, the package cache, and giving back space that copies of package files take. */

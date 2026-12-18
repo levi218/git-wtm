@@ -108,6 +108,11 @@ fn connect(start: bool) -> Result<File> {
         match open() {
             Ok(f) => return Ok(f),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {}
+            // The daemon is there, but this process may not reach it: a sandbox, such as Codex's.
+            // Starting another daemon wouldn't help.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(e).with_context(|| format!("connect to the wtm daemon at {}", pipe_name()))
+            }
             Err(_) if !start => bail!("the wtm daemon isn't running"),
             Err(_) if !started => {
                 spawn_daemon()?;
@@ -118,6 +123,19 @@ fn connect(start: bool) -> Result<File> {
         ensure!(t.elapsed() < Duration::from_secs(60), "the wtm daemon doesn't answer; see {}", home().join("daemon.log").display());
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Whether access was denied somewhere along `e`.
+pub fn access_denied(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied))
+}
+
+/// What to do about access denied: wtm needs its daemon's pipe and its own folder, which a sandbox
+/// (such as Codex's) may not allow. Nothing is wrong with the installation.
+pub fn access_denied_hint() -> String {
+    format!("wtm needs to reach its daemon (pipe {}) and to write in {}, and a sandbox, such as Codex's, \
+can block both. wtm itself is fine, and no admin rights are needed: run the same command outside the sandbox. \
+An agent should ask for approval to run it unsandboxed (escalated), not give up on wtm.", pipe_name(), home().display())
 }
 
 /// wtm.exe itself, also when asked from the tray app next to it.
@@ -140,8 +158,9 @@ fn spawn_daemon() -> Result<()> {
     for h in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
         unsafe { SetHandleInformation(GetStdHandle(h), HANDLE_FLAG_INHERIT, 0) };
     }
-    std::fs::create_dir_all(home())?;
-    let log = File::options().create(true).append(true).open(home().join("daemon.log"))?;
+    std::fs::create_dir_all(home()).with_context(|| format!("create {}", home().display()))?;
+    let log = File::options().create(true).append(true).open(home().join("daemon.log"))
+        .with_context(|| format!("start the wtm daemon: open {}", home().join("daemon.log").display()))?;
     const DETACHED: u32 = 0x8 | 0x200; // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     const BREAKAWAY: u32 = 0x0100_0000; // leave the job of the session that started us
     let mk = |flags| {

@@ -259,6 +259,9 @@ fn main() {
     let cli = Cli::parse();
     if let Err(e) = run(cli) {
         eprintln!("wtm: {e:#}");
+        if ipc::access_denied(&e) {
+            eprintln!("wtm: {}", ipc::access_denied_hint());
+        }
         std::process::exit(1);
     }
 }

@@ -51,8 +51,26 @@ way when it is started in the repo.
 These worktrees are made by **Codex** in the app's table, and the usual [cleanup rules](Cleanup-rules.md)
 apply: removed once merged, or after being idle too long, with uncommitted work archived first.
 
+You can also do both from the app: **Settings**, **Codex**, **Install instructions** (or **Uninstall instructions**).
+
 `wtm uninstall codex` takes out the instructions and the writable root again (only a root that wtm added).
 Running `wtm install codex` again brings the instructions up to date, for example after moving wtm.
+
+### Codex's sandbox
+
+The worktree itself is made by the wtm daemon, so the sandbox only has to let Codex do two things:
+
+- write in the wtm root, where the worktrees are (`wtm install codex` allows that, see above), and
+- run `wtm` itself, which talks to the daemon through a named pipe (`\\.\pipe\wtm-…`) and, if the
+  daemon isn't running yet, starts it and writes its log in `%USERPROFILE%\.config\wtm` (or `WTM_HOME`).
+
+A restricted sandbox (`workspace-write` on Windows, for example) can block the second. `wtm` then fails
+with `Access is denied. (os error 5)`, names what it couldn't open, and adds that the sandbox is the
+likely cause; `wtm status` and `wtm config` fail the same way, while `wtm --help` works. Nothing is wrong
+with the installation, and no admin rights are needed: run the command outside the sandbox. The
+instructions tell Codex to do just that, by asking for approval to run `wtm create` unsandboxed,
+rather than giving up on wtm and working in the checkout it started in. Once approved, the command
+makes the worktree, and running it again with the same name gives the same one back.
 
 ### Worktrees the Codex app makes itself
 
