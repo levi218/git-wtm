@@ -149,6 +149,14 @@ td.acts button.icon { margin-left: 2px; }
 /* Same height as an icon button (16px icon + 6px padding + 1px border, each side), so the text lines up with the row. */
 td.acts .doing { min-height: 30px; }
 td.st-cell { width: 24px; }
+td.health { white-space: nowrap; padding-top: 6px; }
+td.health .hs { display: inline-flex; padding: 2px; margin-right: 2px; border-radius: 6px; vertical-align: middle; }
+td.health .hs .ic { width: 17px; height: 17px; }
+td.health .busy { color: var(--warn); }
+td.health .safe { color: var(--good); }
+td.health .quiet { color: var(--quiet); }
+td.health button.pr { padding: 2px; color: var(--accent); }
+td.health button.pr.merged, td.health button.pr.closed { color: var(--quiet); }
 .pinned { display: inline-flex; margin-left: 6px; color: var(--accent); vertical-align: -2px; }
 .pinned .ic { width: 14px; height: 14px; display: block; }
 .session { display: inline-flex; margin-left: 6px; color: var(--quiet); vertical-align: -2px; }

@@ -114,6 +114,9 @@ impl Env {
             .env("WTM_EXE", env!("CARGO_BIN_EXE_wtm"))
             .env("WTM_TEST_CLOCK", self.home.join("clock"))
             .env("WTM_CLAUDE_SETTINGS", self.home.join("claude-settings.json"))
+            // Never the real GitHub: a test that wants PRs writes this script.
+            .env("WTM_GH", self.home.join("gh.cmd"))
+            .env("WTM_AZ", self.home.join("az.cmd"))
             .env_remove("WTM_FAILPOINT");
         if let Some(f) = &self.fail {
             c.env("WTM_FAILPOINT", f);

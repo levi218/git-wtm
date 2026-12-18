@@ -60,6 +60,9 @@ pub struct Worktree {
     pub exclusive: Option<u64>,
     pub shared: Option<u64>,
     pub measured: Option<i64>,
+    /// Whether it is still in use or safe to remove. Only in `status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<crate::health::Health>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,7 +94,7 @@ fn wt(r: &Row) -> rusqlite::Result<Worktree> {
         branch: r.get(4)?, own_branch: r.get(5)?, base: r.get(6)?, creator: r.get(7)?, session: r.get(8)?,
         session_ended: r.get(9)?, created: r.get(10)?, last_activity: r.get(11)?, pinned: r.get(12)?,
         state: r.get(13)?, exclusive: r.get::<_, Option<i64>>(14)?.map(|v| v as u64),
-        shared: r.get::<_, Option<i64>>(15)?.map(|v| v as u64), measured: r.get(16)?,
+        shared: r.get::<_, Option<i64>>(15)?.map(|v| v as u64), measured: r.get(16)?, health: None,
     })
 }
 
