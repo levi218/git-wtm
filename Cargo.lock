@@ -4786,7 +4786,7 @@ dependencies = [
 
 [[package]]
 name = "wtm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -4797,7 +4797,7 @@ dependencies = [
 
 [[package]]
 name = "wtm-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "junction",
@@ -4815,7 +4815,7 @@ dependencies = [
 
 [[package]]
 name = "wtm-tray"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "serde_json",
