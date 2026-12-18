@@ -124,15 +124,13 @@ fn open_worktree(id: i64, terminal: bool) -> Result<(), String> {
     c.current_dir(if terminal { w.path } else { PathBuf::from(r"C:\") }).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Open the desktop app of the agent that made a worktree, through its own URL scheme. Only these two, so the page can't open anything else.
+/// Open a worktree's pull request in the browser. Only a GitHub or Azure DevOps address the daemon found for it.
 #[tauri::command(async)]
-fn open_agent(agent: String) -> Result<(), String> {
-    let url = match agent.as_str() {
-        "claude" => "claude://",
-        "codex" => "codex://",
-        _ => return Err(format!("no app to open for {agent}")),
-    };
-    std::process::Command::new("explorer.exe").arg(url).current_dir(r"C:\").spawn().map(|_| ()).map_err(|e| e.to_string())
+fn open_pr(id: i64) -> Result<(), String> {
+    let s: Status = daemon(&Request::Status).map_err(|e| format!("{e:#}"))?;
+    let w = s.repos.into_iter().flat_map(|r| r.worktrees).find(|w| w.id == id).ok_or("this worktree is gone")?;
+    let url = w.health.and_then(|h| h.pr).map(|p| p.url).filter(|u| wtm_core::health::pr_url_ok(u)).ok_or("no pull request is known for it")?;
+    std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &url]).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -185,7 +183,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![call, pick_folder, open_worktree, open_agent, hooks, autostart, update_state, update_install])
+        .invoke_handler(tauri::generate_handler![call, pick_folder, open_worktree, open_pr, hooks, autostart, update_state, update_install])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open Worktree Manager", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;

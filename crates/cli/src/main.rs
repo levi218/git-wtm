@@ -682,6 +682,16 @@ fn behind(g: &Golden) -> String {
     }
 }
 
+/// One line: whether the worktree can go, and its PR.
+fn health(h: &wtm_core::health::Health) -> String {
+    let pr = h.pr.as_ref().map(|p| format!("PR #{} {} ({}); ", p.number, p.state, p.url)).unwrap_or_default();
+    match () {
+        _ if h.checked.is_none() && h.blockers.is_empty() => format!("{pr}not checked yet"),
+        _ if h.blockers.is_empty() => format!("{pr}safe to remove{}", if h.merged { ", merged" } else { "" }),
+        _ => format!("{pr}in use: {}", h.blockers.join("; ")),
+    }
+}
+
 fn print_status(s: &Status) {
     if let Some(e) = &s.error { println!("! {e}") }
     for a in &s.alerts { println!("! {a}") }
@@ -706,6 +716,9 @@ fn print_status(s: &Status) {
         for w in &r.worktrees {
             println!("  {:<24} {:>10} own {:>10} shared  {:<7} active {:>6}  {}{}", w.name,
                 w.exclusive.map_or("?".into(), gb), w.shared.map_or("?".into(), gb), w.creator, age(w.last_activity), w.state, if w.pinned { ", pinned" } else { "" });
+            if let Some(h) = &w.health {
+                println!("  {:<24} {}", "", health(h));
+            }
         }
         for x in &r.strays {
             println!("  not made by wtm: {}  {} {}{}  (wtm remove-stray to delete)", x.path.display(), x.branch.as_deref().unwrap_or("detached"),

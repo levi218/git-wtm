@@ -117,6 +117,9 @@ impl Env {
             // A test that starts Codex writes this script.
             .env("WTM_CODEX", self.home.join("codex.cmd"))
             .env("WTM_CODEX_HOME", self.home.join("codex-home"))
+            // Never the real GitHub: a test that wants PRs writes this script.
+            .env("WTM_GH", self.home.join("gh.cmd"))
+            .env("WTM_AZ", self.home.join("az.cmd"))
             .env_remove("WTM_FAILPOINT");
         if let Some(f) = &self.fail {
             c.env("WTM_FAILPOINT", f);

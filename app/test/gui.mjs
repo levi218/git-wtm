@@ -16,7 +16,7 @@ const disk = process.env.WTM_TEST_DISK || 'D:\\WTM\\testdrive\\wtm-test.vhdx';
 const port = 9333;
 assert(fs.statSync(disk).size + 400 * 2 ** 20 < 12 * 2 ** 30, 'disk budget: the test disk is too full');
 
-const env = { ...process.env, WTM_HOME: home, WTM_CLAUDE_SETTINGS: path.join(home, 'claude-settings.json'), WTM_EXE: path.join(bin, 'wtm.exe'),
+const env = { ...process.env, WTM_HOME: home, WTM_CLAUDE_SETTINGS: path.join(home, 'claude-settings.json'), WTM_EXE: path.join(bin, 'wtm.exe'), WTM_GH: path.join(home, 'gh.cmd'),
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, 'webview') };
 const wtm = (...a) => { const r = spawnSync(path.join(bin, 'wtm.exe'), a, { env, encoding: 'utf8' }); if (r.status) throw new Error(`wtm ${a}: ${r.stderr}`); return r.stdout.trim(); };
 const status = () => JSON.parse(wtm('--json', 'status'));
@@ -171,7 +171,21 @@ try {
     assert.equal(git(w.path, 'branch', '--show-current'), 'fix-login');
     fs.writeFileSync(path.join(w.path, 'src', 'Shop.Part03', 'C1.cs'), 'namespace X; public class Y {}\n');
     fs.writeFileSync(path.join(status().repos[0].worktrees.find(w => w.name === 'dark-mode').path, 'theme.bin'), Buffer.alloc(40 << 20, 7));
+    // Stands in for the GitHub CLI: `gh pr list --json` output.
+    fs.writeFileSync(path.join(home, 'gh.cmd'), '@echo [{"number":7,"state":"OPEN","isDraft":true,"url":"https://github.com/o/shop/pull/7","headRefName":"fix-login"},'
+      + '{"number":5,"state":"MERGED","isDraft":false,"url":"https://github.com/o/shop/pull/5","headRefName":"faster-search"}]\r\n');
     wtm('status'); await js(`call('measure').then(refresh)`);
+  });
+  await step('status tells what keeps a worktree', async () => {
+    const marks = n => js(`[...${row(n)}.querySelectorAll('td.health [aria-label]')].map(e => e.getAttribute('aria-label'))`);
+    await until('status column', `!!${row('faster-search')}.querySelector('td.health [aria-label="Merged, safe to delete"]')`);
+    assert.deepEqual(await marks('fix-login'), ['Uncommitted changes', 'PR #7, draft']);
+    assert.deepEqual(await marks('faster-search'), ['Merged, safe to delete', 'PR #5, merged']);
+    const p = await js(`(() => { const r = ${row('fix-login')}.querySelector('td.health [aria-label="Uncommitted changes"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }); await sleep(600); await shot('07k-status-tip');
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+    const h = status().repos[0].worktrees.find(w => w.name === 'fix-login').health;
+    assert.deepEqual(h.blockers, ['it has uncommitted changes', 'PR #7 is a draft']);
   });
   await step('sort the worktrees', async () => {
     const list = `[...document.querySelectorAll('tr[data-name]')].map(r => r.dataset.name).join(' ')`;

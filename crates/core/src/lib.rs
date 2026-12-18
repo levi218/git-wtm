@@ -6,6 +6,7 @@ pub mod drive;
 pub mod engine;
 pub mod gc;
 pub mod git;
+pub mod health;
 pub mod hooks;
 pub mod inspect;
 pub mod ipc;

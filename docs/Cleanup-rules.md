@@ -13,6 +13,31 @@ A worktree is removed when:
 Pinned worktrees, worktrees with a running program, and recently used ones stay.
 `wtm gc --dry-run` shows what would go, and why.
 
+## Is a worktree done?
+
+The app's **Status** column, and a line under each worktree in `wtm status`, say whether a worktree is
+still in use:
+
+- its agent session hasn't ended,
+- a program runs in it,
+- it has uncommitted changes,
+- it has commits that are on no remote branch and not in the main branch, or
+- its pull request is open or a draft.
+
+Each shows as an icon; hover over one to see what it means. With none of them a green check says **Safe to delete**
+(**Merged, safe to delete** once its branch or PR is merged). The PR icon opens the pull request. git is asked every two minutes in the background;
+`wtm status --measure` asks right away.
+
+Pull requests come from the command-line tool of where the repo's `origin` points, matched to worktrees by branch.
+wtm asks at most every five minutes per repo; without the tool, or signed out, the column shows the rest.
+
+- **GitHub**: the [GitHub CLI](https://cli.github.com/), `gh pr list`. Sign in with `gh auth login`.
+- **Azure DevOps** (`dev.azure.com` or `*.visualstudio.com`, HTTPS or SSH): the [Azure CLI](https://learn.microsoft.com/cli/azure/)
+  with its `azure-devops` extension, `az repos pr list`. Set it up with `az extension add --name azure-devops` and `az login`.
+  The organization, project and repo are taken from the remote's URL.
+
+`wtm --json status` has all of this under each worktree's `health`.
+
 ## When an agent session ends
 
 By default a worktree Claude Code made stays after its session ends, even when Claude Code asks to

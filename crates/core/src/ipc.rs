@@ -247,6 +247,8 @@ fn refill_later(eng: &Arc<Engine>) {
 }
 
 fn background(eng: &Arc<Engine>) {
+    // The worktree table would say "not checked yet" until the first round.
+    let _ = eng.check_all(120);
     loop {
         std::thread::sleep(Duration::from_secs(eng.config().gc_interval_seconds.max(1)));
         if eng.root().is_err() {
@@ -254,6 +256,7 @@ fn background(eng: &Arc<Engine>) {
         }
         let _ = eng.measure_all(300);
         let _ = eng.measure_strays(600);
+        let _ = eng.check_all(120);
         if let Err(e) = eng.measure_breakdown(1800) {
             eprintln!("breakdown: {e:#}");
         }
@@ -291,6 +294,7 @@ fn dispatch(e: &Arc<Engine>, q: Request) -> Result<Value> {
         Status => json!(e.status()?),
         Measure => {
             e.measure_all(0)?;
+            e.check_all(0)?;
             e.measure_breakdown(0)?;
             json!(e.status()?)
         }
