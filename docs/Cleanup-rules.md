@@ -38,13 +38,13 @@ wtm asks at most every five minutes per repo; without the tool, or signed out, t
 
 `wtm --json status` has all of this under each worktree's `health`.
 
-## When a Claude session ends
+## When an agent session ends
 
 By default a worktree Claude Code made stays after its session ends, even when Claude Code asks to
-remove it as it exits. The idle limit and the other rules above still apply. The worktree list shows
-each Claude worktree's session as an icon: green while the session runs, grey once it has ended.
+remove it as it exits. The same goes for a worktree Codex made through `wtm codex`. The idle limit and the other rules above still apply. The worktree list shows
+each agent worktree's session as an icon: green while the session runs, grey once it has ended.
 
-To have these worktrees deleted when their session ends, turn on **Delete when a Claude session ends**
+To have these worktrees deleted when their session ends, turn on **Delete when an agent session ends**
 in Settings, or run `wtm config remove_after_session true`. A worktree is then deleted an hour
 (`session_grace_minutes`) after its session ended, unless someone worked in it after that.
 

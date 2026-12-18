@@ -17,7 +17,7 @@ pub struct Proc {
 }
 
 /// Never stopped, even when they hold a file: removal fails with a message instead.
-const PROTECTED: &[&str] = &["claude.exe", "explorer.exe", "devenv.exe", "code.exe", "rider64.exe", "wtm.exe", "wtm-tray.exe", "system"];
+const PROTECTED: &[&str] = &["claude.exe", "codex.exe", "explorer.exe", "devenv.exe", "code.exe", "rider64.exe", "wtm.exe", "wtm-tray.exe", "system"];
 
 fn system() -> System {
     let mut s = System::new();

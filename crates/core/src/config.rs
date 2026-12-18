@@ -13,11 +13,11 @@ pub struct Config {
     /// Keep at least this much of the volume free.
     pub free_floor_gb: f64,
     pub idle_hours: f64,
-    /// Delete a worktree Claude Code made once its session ends (after `session_grace_minutes`),
+    /// Delete a worktree an agent (Claude Code, or Codex via `wtm codex`) made once its session ends (after `session_grace_minutes`),
     /// and when Claude Code asks to remove it on exit. Off: it stays until it is idle, merged or
     /// deleted by hand.
     pub remove_after_session: bool,
-    /// How long after its Claude session ended a worktree is kept.
+    /// How long after its agent's session ended a worktree is kept.
     pub session_grace_minutes: f64,
     /// A worktree active this recently is never evicted for space.
     pub evict_grace_minutes: f64,

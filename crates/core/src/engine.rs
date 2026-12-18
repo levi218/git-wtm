@@ -209,7 +209,7 @@ impl Engine {
     pub fn building(&self) -> bool {
         *self.builds.0.lock().unwrap() > 0
     }
-    fn git_lock(&self, repo: &str) -> Arc<Mutex<()>> {
+    pub(crate) fn git_lock(&self, repo: &str) -> Arc<Mutex<()>> {
         self.git_locks.lock().unwrap().entry(repo.into()).or_default().clone()
     }
 
@@ -602,7 +602,7 @@ impl Engine {
 
     /// Make a cloned build tree valid at its new path. Must run while the files still match the
     /// golden: it tells MSBuild that the path change alone is no reason to recompile.
-    fn adapt(&self, r: &Repo, tree: &Path, log: &Path) -> Result<()> {
+    pub(crate) fn adapt(&self, r: &Repo, tree: &Path, log: &Path) -> Result<()> {
         let s = self.settings(r, tree)?;
         if s.adapter != Adapter::Dotnet {
             return Ok(());
@@ -673,7 +673,7 @@ impl Engine {
         self.reg.touch(id, self.now())?;
         self.log("create", &format!("{}/{name} from {} in {:.1} s", r.name, g.branch, t.ms() as f64 / 1000.0));
         let how = if spare { "a ready-made clone of the base checkout" } else { "cloned from the base checkout" };
-        self.record("create", &r.name, &name, &t, Ok(&format!("{how} of {}, {}", g.branch, if q.creator == "claude" { "by Claude Code" } else { "by hand" })));
+        self.record("create", &r.name, &name, &t, Ok(&format!("{how} of {}, {}", g.branch, match q.creator.as_str() { "claude" => "by Claude Code", "codex" => "for Codex", _ => "by hand" })));
         self.reg.worktree(id)?.context("worktree vanished")
     }
 

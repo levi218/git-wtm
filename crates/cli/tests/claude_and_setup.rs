@@ -57,6 +57,92 @@ fn session_end_lets_gc_collect() {
     assert_eq!(e.names(), ["mine"], "a worktree a person made isn't tied to the session");
 }
 
+/// `wtm codex`: a worktree of its own, Codex started in it, and the session's end recorded.
+#[test]
+fn codex_runs_in_a_worktree_of_its_own() {
+    let e = Env::new("codex");
+    assert!(e.err(&["codex", "fix"]).contains("doesn't exist"));
+    assert!(e.names().is_empty(), "no Codex, no worktree");
+    // Stands in for Codex: notes where it ran, its arguments and what wtm said meanwhile.
+    write(e.home.join("codex.cmd"), "@cd> \"%~dp0ran.txt\"\r\n@echo %*>> \"%~dp0ran.txt\"\r\n@\"%WTM_EXE%\" --json status > \"%~dp0during.json\"\r\n@exit /b 3\r\n");
+    let o = e.run(&["codex", "fix", "--", "--model", "m", "two words"]);
+    assert_eq!(o.status.code(), Some(3), "Codex's exit code is wtm's: {}", String::from_utf8_lossy(&o.stderr));
+    let ran = std::fs::read_to_string(e.home.join("ran.txt")).unwrap();
+    let mut lines = ran.lines();
+    let w = e.worktrees().into_iter().find(|w| w["name"] == "fix").unwrap();
+    assert_eq!(wtm_core::cow::path_key(Path::new(lines.next().unwrap())), wtm_core::cow::path_key(Path::new(w["path"].as_str().unwrap())), "Codex runs in the worktree");
+    assert_eq!(lines.next().unwrap(), "--model m \"two words\"");
+    let during: Value = serde_json::from_str(&std::fs::read_to_string(e.home.join("during.json")).unwrap()).unwrap();
+    let d = &during["repos"][0]["worktrees"][0];
+    assert_eq!((d["creator"].clone(), d["branch"].clone(), d["session_ended"].clone()), (json!("codex"), json!("codex/fix"), Value::Null));
+    assert!(d["session"].as_str().unwrap().starts_with("codex-"));
+    assert!(w["session_ended"].is_i64(), "the session ended with Codex");
+    assert!(git(Path::new(w["path"].as_str().unwrap()), &["status", "--porcelain"]).is_empty());
+
+    // Going back reopens the session in the same worktree.
+    write(e.home.join("codex.cmd"), "@\"%WTM_EXE%\" --json status > \"%~dp0during.json\"\r\n");
+    assert_eq!(e.run(&["codex", "fix"]).status.code(), Some(0));
+    let during: Value = serde_json::from_str(&std::fs::read_to_string(e.home.join("during.json")).unwrap()).unwrap();
+    assert_eq!(during["repos"][0]["worktrees"].as_array().unwrap().len(), 1);
+    assert_eq!(during["repos"][0]["worktrees"][0]["session_ended"], Value::Null);
+
+    e.ok(&["config", "remove_after_session", "true"]);
+    e.hours_later(0.5);
+    e.ok(&["gc"]);
+    assert_eq!(e.names(), ["fix"], "there is a grace period");
+    e.hours_later(1.1);
+    assert!(e.ok(&["gc", "--dry-run"]).contains("its Codex session ended"));
+    e.ok(&["gc"]);
+    assert!(e.names().is_empty());
+}
+
+/// `wtm install codex`: Codex is told to make its worktrees with wtm, and may write there.
+#[test]
+fn codex_is_told_to_use_wtm() {
+    let e = Env::new("codex-install");
+    let ch = e.home.join("codex-home");
+    write(ch.join("AGENTS.md"), "# Mine\n\nAlways run the tests.\n");
+    write(ch.join("config.toml"), "# my settings\nmodel = \"gpt-5\"\n\n[sandbox_workspace_write]\nwritable_roots = [\"C:\\\\scratch\"]\n");
+    e.ok(&["install", "codex"]);
+    e.ok(&["install", "codex"]);
+    let a = std::fs::read_to_string(ch.join("AGENTS.md")).unwrap();
+    assert!(a.starts_with("# Mine\n\nAlways run the tests.\n\n<!-- wtm:begin"), "{a}");
+    assert_eq!(a.matches("wtm:begin").count(), 1, "installing twice adds it once");
+    assert!(a.contains(&format!("& '{}' create --agent codex <task-name>", env!("CARGO_BIN_EXE_wtm"))), "{a}");
+    let c: toml::Value = toml::from_str(&std::fs::read_to_string(ch.join("config.toml")).unwrap()).unwrap();
+    assert_eq!(c["model"].as_str(), Some("gpt-5"));
+    let roots: Vec<&str> = c["sandbox_workspace_write"]["writable_roots"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(roots, ["C:\\scratch", e.root.to_str().unwrap()]);
+
+    // What the instructions have Codex run, from the repo it was started in.
+    let w = e.create(&["--agent", "codex", "fix-it"]);
+    assert_eq!(git(&w, &["branch", "--show-current"]), "codex/fix-it");
+    assert_eq!(e.create(&["--agent", "codex", "fix-it"]), w, "the same name gives the same worktree back");
+    assert_eq!(e.worktrees()[0]["creator"], "codex");
+    assert!(e.err(&["create", "fix-it"]).contains("already exists"), "without --agent it is still an error");
+
+    e.ok(&["uninstall", "codex"]);
+    assert_eq!(std::fs::read_to_string(ch.join("AGENTS.md")).unwrap(), "# Mine\n\nAlways run the tests.\n");
+    let c = std::fs::read_to_string(ch.join("config.toml")).unwrap();
+    assert!(c.starts_with("# my settings\n") && c.contains("C:\\\\scratch") && !c.contains(e.root.to_str().unwrap()), "{c}");
+
+    // A non-empty AGENTS.override.md is the one Codex reads; a root that was there already stays.
+    write(ch.join("AGENTS.override.md"), "Override.\n");
+    std::fs::write(ch.join("config.toml"), format!("[sandbox_workspace_write]\nwritable_roots = ['{}']\n", e.root.display())).unwrap();
+    e.ok(&["install", "codex"]);
+    assert!(std::fs::read_to_string(ch.join("AGENTS.override.md")).unwrap().contains("wtm:begin"));
+    assert!(!std::fs::read_to_string(ch.join("AGENTS.md")).unwrap().contains("wtm:begin"));
+    e.ok(&["uninstall", "codex"]);
+    assert_eq!(std::fs::read_to_string(ch.join("AGENTS.override.md")).unwrap(), "Override.\n");
+    assert!(std::fs::read_to_string(ch.join("config.toml")).unwrap().contains(e.root.to_str().unwrap()), "only a root wtm added is taken out");
+
+    // Permission profiles can't be combined with writable_roots, so wtm only says what to do.
+    std::fs::remove_file(ch.join("AGENTS.override.md")).unwrap();
+    std::fs::write(ch.join("config.toml"), "default_permissions = \"work\"\n").unwrap();
+    assert!(e.ok(&["install", "codex"]).contains("uses permission profiles"));
+    assert_eq!(std::fs::read_to_string(ch.join("config.toml")).unwrap(), "default_permissions = \"work\"\n");
+}
+
 /// What the worktree table says about whether a worktree can go.
 #[test]
 fn status_tells_what_keeps_a_worktree() {

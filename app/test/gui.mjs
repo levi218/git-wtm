@@ -278,9 +278,9 @@ try {
   });
   await step('machine settings and hooks', async () => {
     await click('Settings'); await has('Disk file');
-    assert.equal(await js(`document.querySelector('#f-Delete-when-a-Claude-session-ends').checked`), false, 'off by default');
+    assert.equal(await js(`document.querySelector('#f-Delete-when-an-agent-session-ends').checked`), false, 'off by default');
     await js(`[...document.querySelectorAll('h3')].find(e => e.innerText.trim() === 'Cleanup').scrollIntoView({ block: 'start' })`); await shot('11d-cleanup');
-    await click('Delete when a Claude session ends');
+    await click('Delete when an agent session ends');
     await fill('#f-Idle-limit-hours-', '36'); await fill('#f-Away-after-minutes-', '12'); await click('Save'); await sleep(500); await shot('11-machine');
     assert.match(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'), /idle_hours = 36/);
     assert.match(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'), /away_minutes = 12/);

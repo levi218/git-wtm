@@ -159,6 +159,7 @@ td.health button.pr { padding: 2px; color: var(--accent); }
 td.health button.pr.merged, td.health button.pr.closed { color: var(--quiet); }
 .pinned { display: inline-flex; margin-left: 6px; color: var(--accent); vertical-align: -2px; }
 .pinned .ic { width: 14px; height: 14px; display: block; }
+td.creator { white-space: nowrap; }
 .session { display: inline-flex; margin-left: 6px; color: var(--quiet); vertical-align: -2px; }
 .session.live { color: var(--good); }
 .session.live .ic { fill: currentColor; fill-opacity: .2; }

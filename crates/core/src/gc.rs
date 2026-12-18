@@ -29,6 +29,11 @@ pub struct GcReport {
 
 const GB: f64 = (1u64 << 30) as f64;
 
+/// The agent that made a worktree, by name.
+fn agent(creator: &str) -> &'static str {
+    match creator { "codex" => "Codex", "claude" => "Claude", _ => "agent" }
+}
+
 fn mtime(p: &Path) -> i64 {
     std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
 }
@@ -96,7 +101,7 @@ impl Engine {
             }
             // Work after the session's end means a person took over.
             if ended.is_some_and(|t| w.last_activity <= t + 60) {
-                plan(&w, r, "its Claude session ended".into(), &mut out);
+                plan(&w, r, format!("its {} session ended", agent(&w.creator)), &mut out);
                 continue;
             }
             if now - w.last_activity >= idle {

@@ -307,7 +307,7 @@ function repoPage() {
         h('span', null, r.fits != null && r.fits < 100 && h('span', { class: 'quiet' }, `room for about ${plural(r.fits, 'more worktree')} · `), `${size(r.exclusive)} of ${size(r.quota)} used`)),
       h('progress', { max: r.quota, value: r.exclusive, class: r.exclusive > .9 * r.quota && 'full', 'aria-label': 'Worktree space limit used' })),
     r.worktrees.length ? h('table', null,
-      h('thead', null, h('tr', null, sortable('name', 'Worktree'), sortable('creator', 'Created by', 'opt'),
+      h('thead', null, h('tr', null, sortable('name', 'Worktree'), sortable('creator', 'Created by'),
         sortable('exclusive', 'Own size', 'num', explain('What deleting it would free: the files it doesn’t share with the base checkout.', 'tip-below')),
         sortable('shared', 'Shared', 'num opt', explain('Files it shares with the base checkout. They take no extra space.', 'tip-below')),
         sortable('last', 'Last used', 'num'),
@@ -315,19 +315,21 @@ function repoPage() {
           + `Safe to delete means none of these. Deleting archives uncommitted work and keeps branches with commits either way. Pull requests are looked up with the GitHub CLI (gh) or, for Azure DevOps, the Azure CLI (az), if it is signed in.`, 'tip-below tip-end')),
         h('th', null, h('span', { class: 'sr' }, 'Actions')))),
       h('tbody', null, sorted(r.worktrees).map(w => row(w))))
-      : h('p', { class: 'empty' }, 'No worktrees. Claude Code makes one with claude --worktree, or use New worktree.'),
+      : h('p', { class: 'empty' }, 'No worktrees. Claude Code makes one with claude --worktree, wtm codex <name> starts Codex in one, or use New worktree.'),
     r.strays?.length > 0 && strays(r),
     gitNote(r),
     bases(r),
   ];
 }
 
+const CREATORS = { claude: 'Claude', codex: 'Codex' };
+
 // ---- sorting the worktree list; the choice is kept for all repos ----
 
 /** How to sort by each column, and which way it goes first: names A to Z, sizes and times largest first. */
 const SORTS = {
   name: [w => w.name.toLowerCase(), false],
-  creator: [w => (w.creator === 'claude' ? 'Claude' : 'You'), false],
+  creator: [w => CREATORS[w.creator] || 'You', false],
   exclusive: [w => w.exclusive ?? -1, true],
   shared: [w => w.shared ?? -1, true],
   last: [w => w.last_activity ?? 0, true],
@@ -370,10 +372,9 @@ function row(w) {
   const busy = working.get(w.id) || (w.state !== 'active' ? w.state + '…' : null);
   return h('tr', { 'data-name': w.name },
     h('td', { class: 'name' }, w.name,
-      sessionMark(w),
       w.pinned && h('span', { class: 'pinned', role: 'img', 'aria-label': 'pinned', 'data-tip': 'Pinned: never deleted automatically' }, icon('pin')),
       w.branch && h('div', { class: 'quiet small' }, w.branch)),
-    h('td', { class: 'opt' }, w.creator === 'claude' ? 'Claude' : 'You'),
+    h('td', { class: 'creator' }, agent(w), sessionMark(w)),
     h('td', { class: 'num' }, size(w.exclusive)),
     h('td', { class: 'num quiet opt' }, size(w.shared)),
     h('td', { class: 'num' }, age(w.last_activity)),
@@ -386,6 +387,9 @@ function row(w) {
       ib('delete', `Delete ${w.name}`, removeWorktree(w), { tip: 'Delete (uncommitted work is archived)', cls: 'bad tip-end' })]));
 }
 
+/** Who made it. */
+const agent = w => CREATORS[w.creator] || 'You';
+
 const PR_STATE = { open: 'open', draft: 'draft', merged: 'merged', closed: 'closed' };
 
 /** Whether a worktree is still in use or can go, and its pull request: one icon each, explained on hover. */
@@ -393,7 +397,7 @@ function health(w) {
   const x = w.health;
   if (!x || w.state !== 'active') return h('td', { class: 'health' });
   const mark = (name, cls, tip) => h('span', { class: 'hs ' + cls, role: 'img', tabindex: '0', 'aria-label': tip, 'data-tip': tip }, icon(name));
-  const agent = ({ claude: 'Claude', codex: 'Codex' }[w.creator] || 'Agent') + ' session';
+  const agent = (CREATORS[w.creator] || 'Agent') + ' session';
   const marks = [
     x.session_open && mark('sessionOpen', 'busy', `${agent} still open`),
     x.running.length > 0 && mark('play', 'busy', `Running in it: ${x.running.join(', ')}`),
@@ -409,12 +413,13 @@ function health(w) {
   return h('td', { class: 'health' }, marks, pr);
 }
 
-/** Whether the Claude Code session that made a worktree is still going. */
+/** Whether the agent session that made a worktree is still going. */
 function sessionMark(w) {
   if (!w.session && w.session_ended == null) return null;
   const live = w.session_ended == null;
-  const tip = live ? 'Claude session running'
-    : `Claude session ended ${ago(w.session_ended)}. ` + (C?.remove_after_session
+  const who = CREATORS[w.creator] || 'Agent';
+  const tip = live ? `${who} session running`
+    : `${who} session ended ${ago(w.session_ended)}. ` + (C?.remove_after_session
       ? `Deleted ${plural(C.session_grace_minutes, 'minute')} after it ended, unless it is pinned or someone works in it.`
       : 'It stays until it is idle, merged or deleted.');
   return h('span', { class: 'session tip-start' + (live ? ' live' : ''), role: 'img', 'aria-label': tip, 'data-tip': tip }, icon(live ? 'session' : 'sessionEnded'));
@@ -572,8 +577,8 @@ async function machinePage() {
     ['evict_grace_minutes', 'Recently used (minutes)', 'A worktree used this recently is never deleted to make space.'],
     ['Cleanup', null],
     ['idle_hours', 'Idle limit (hours)', 'Unpinned worktrees nobody used for this long are deleted. A repo can set its own.'],
-    ['remove_after_session', 'Delete when a Claude session ends', `Off: a worktree Claude Code made stays after its session ends, even when Claude Code asks to remove it on exit, until it is idle, merged or deleted. On: it is deleted once the session has ended for the time below, unless someone worked in it after that.`, 'bool'],
-    ['session_grace_minutes', 'After a Claude session ends (minutes)', 'With the setting above on, how long a worktree Claude Code made is kept after its session ends.'],
+    ['remove_after_session', 'Delete when an agent session ends', `Off: a worktree Claude Code or wtm codex made stays after its session ends, even when Claude Code asks to remove it on exit, until it is idle, merged or deleted. On: it is deleted once the session has ended for the time below, unless someone worked in it after that.`, 'bool'],
+    ['session_grace_minutes', 'After an agent session ends (minutes)', 'With the setting above on, how long a worktree Claude Code or wtm codex made is kept after its session ends.'],
     ['trash_days', 'Keep the archive (days)', 'Uncommitted work from deleted worktrees is kept this long, then deleted for good.'],
     ['While you’re away', `Some work slows the machine down or takes the Dev Drive offline for a moment, so ${APP} waits until you’re away from the computer.`],
     ['away_minutes', 'Away after (minutes)', 'You count as away once this computer has had no keyboard or mouse input for this long. It is checked about once a minute.'],
