@@ -150,7 +150,7 @@ fn comparable(snap: &str, j: &Journal) -> String {
 
 /// The problems `git fsck --connectivity-only` finds, or None.
 fn fsck(dir: &Path) -> Result<Option<String>> {
-    let o = git::cmd(dir).args(["fsck", "--connectivity-only", "--no-dangling", "--no-progress"]).output()?;
+    let o = git::output(git::cmd(dir).args(["fsck", "--connectivity-only", "--no-dangling", "--no-progress"]))?;
     if o.status.success() {
         return Ok(None);
     }

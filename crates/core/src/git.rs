@@ -100,7 +100,7 @@ pub fn cmd(dir: &Path) -> Command {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
+        .creation_flags(CREATE_NO_WINDOW | crate::queue::priority_flags());
     // Set when wtm is started from inside a git hook; they would point git at the wrong repo.
     for v in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR"] {
         c.env_remove(v);
@@ -108,8 +108,14 @@ pub fn cmd(dir: &Path) -> Command {
     c
 }
 
+/// Runs a command once it is its turn; see queue.rs.
+pub fn output(c: &mut Command) -> std::io::Result<std::process::Output> {
+    let _turn = crate::queue::slot();
+    c.output()
+}
+
 pub fn raw(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let o = cmd(dir).args(args).output().map_err(|e| match git_exe() {
+    let o = output(cmd(dir).args(args)).map_err(|e| match git_exe() {
         Err(why) => why,
         Ok(p) => anyhow::Error::from(e).context(format!("could not start {}", p.display())),
     })?;
@@ -124,10 +130,11 @@ pub fn run(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub fn ok(dir: &Path, args: &[&str]) -> bool {
-    cmd(dir).args(args).output().map(|o| o.status.success()).unwrap_or(false)
+    output(cmd(dir).args(args)).map(|o| o.status.success()).unwrap_or(false)
 }
 
 pub fn run_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<()> {
+    let _turn = crate::queue::slot();
     let mut ch = cmd(dir).args(args).stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null()).spawn()?;
     ch.stdin.take().unwrap().write_all(input)?;
     let o = ch.wait_with_output()?;

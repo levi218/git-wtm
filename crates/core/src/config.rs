@@ -24,7 +24,11 @@ pub struct Config {
     pub trash_days: f64,
     pub orphan_grace_minutes: f64,
     pub gc_interval_seconds: u64,
+    /// Builds that run at once: base checkout builds, and the post-create commands of new worktrees.
     pub max_builds: usize,
+    /// Programs wtm starts (git, gh, az) that run at once (0 = one per four processors, 2 to 8).
+    /// The others wait their turn, background checks behind everything else.
+    pub max_processes: usize,
     /// Refresh a golden once it is this many commits behind its branch (0 = only by hand).
     /// Low by default: .NET stamps the commit into every assembly, so a worktree on another commit
     /// than its golden recompiles everything once. Runs only while nobody uses the machine.
@@ -56,7 +60,7 @@ impl Default for Config {
         Config {
             root: PathBuf::new(), free_floor_gb: 5.0, idle_hours: 48.0,
             remove_after_session: false, session_grace_minutes: 60.0, evict_grace_minutes: 10.0, trash_days: 14.0,
-            orphan_grace_minutes: 60.0, gc_interval_seconds: 60, max_builds: 2,
+            orphan_grace_minutes: 60.0, gc_interval_seconds: 60, max_builds: 2, max_processes: 0,
             refresh_after_commits: 1, disk_file: None, auto_compact: true, host_floor_gb: 10.0, fsmonitor: true,
             auto_update: true, spare_worktrees: 1, clone_threads: 0, away_minutes: 5.0,
         }
@@ -91,6 +95,7 @@ impl Config {
             anyhow::ensure!(v.is_finite() && v >= 0.0, "{n} must be zero or more");
         }
         anyhow::ensure!(self.max_builds >= 1, "max_builds must be at least 1");
+        anyhow::ensure!(self.max_processes <= 64, "max_processes can be at most 64");
         anyhow::ensure!(self.spare_worktrees <= 8, "spare_worktrees can be at most 8");
         anyhow::ensure!(self.clone_threads <= 256, "clone_threads can be at most 256");
         Ok(())

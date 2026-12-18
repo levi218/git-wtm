@@ -102,12 +102,13 @@ fn tool(var: &str, names: &[&str]) -> Option<Command> {
         }
     };
     let mut c = Command::new(exe);
-    c.creation_flags(git::CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.creation_flags(git::CREATE_NO_WINDOW | crate::queue::priority_flags()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     Some(c)
 }
 
 /// Runs a program for at most `limit`, and gives its output if it succeeded.
 fn output(mut c: Command, limit: Duration) -> Option<String> {
+    let _turn = crate::queue::slot();
     let mut ch = c.spawn().ok()?;
     let mut out = ch.stdout.take()?;
     let reader = std::thread::spawn(move || {

@@ -13,6 +13,7 @@ pub mod ipc;
 pub mod metrics;
 pub mod packages;
 pub mod procs;
+pub mod queue;
 pub mod quota;
 pub mod registry;
 pub mod setup;

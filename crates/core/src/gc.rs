@@ -6,9 +6,9 @@ use crate::registry::{Repo, Worktree};
 use crate::{git, procs};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Planned {
@@ -32,6 +32,17 @@ const GB: f64 = (1u64 << 30) as f64;
 /// The agent that made a worktree, by name.
 fn agent(creator: &str) -> &'static str {
     match creator { "codex" => "Codex", "claude" => "Claude", _ => "agent" }
+}
+
+/// How long `status` reuses what git said. Any request that changes something clears it.
+const STATUS_TTL: Duration = Duration::from_secs(15);
+
+#[derive(Default)]
+pub(crate) struct StatusCache {
+    /// How far each golden is behind its branch, by "<golden id>:<commit>".
+    behind: HashMap<String, (Instant, Option<u64>)>,
+    /// `git worktree list` per repo id.
+    worktrees: HashMap<String, (Instant, Vec<git::GitWorktree>)>,
 }
 
 fn mtime(p: &Path) -> i64 {
@@ -250,9 +261,13 @@ impl Engine {
     /// weren't used, or ones made by hand. They are full checkouts, and wtm never removes them
     /// by itself. Anything in the repo's wtm folder (goldens, its own worktrees) is left out.
     pub fn strays(&self, r: &Repo, wts: &[Worktree]) -> Result<Vec<Stray>> {
+        self.strays_from(r, wts, git::worktrees(&r.path)?)
+    }
+
+    fn strays_from(&self, r: &Repo, wts: &[Worktree], list: Vec<git::GitWorktree>) -> Result<Vec<Stray>> {
         let known: HashSet<String> = wts.iter().filter(|w| w.repo == r.id && w.state != "removed").map(|w| cow::path_key(&w.path)).collect();
         let sizes = self.stray_sizes.lock().unwrap();
-        Ok(git::worktrees(&r.path)?.into_iter().skip(1)
+        Ok(list.into_iter().skip(1)
             .filter(|g| g.path.is_dir() && !cow::is_inside(&g.path, &r.dir) && !known.contains(&cow::path_key(&g.path)))
             .map(|g| {
                 let m = sizes.get(&cow::path_key(&g.path));
@@ -362,6 +377,11 @@ impl Engine {
 
     // ---- what the GUI and `wtm status` show ----
 
+    /// After a change: the next `status` asks git again.
+    pub fn forget_status_cache(&self) {
+        *self.status_cache.lock().unwrap() = StatusCache::default();
+    }
+
     pub fn status(&self) -> Result<Status> {
         let c = self.config();
         let root_error = self.root().err().map(|e| format!("{e:#}"));
@@ -381,8 +401,14 @@ impl Engine {
             }
             let mut goldens = self.reg().goldens(&r.id)?;
             for g in goldens.iter_mut().filter(|g| g.state == "ready") {
-                g.behind = git::branch_tip(&r.path, &g.branch).ok()
-                    .and_then(|tip| git::run(&r.path, &["rev-list", "--count", &format!("{}..{tip}", g.commit)]).ok()?.parse().ok());
+                let key = format!("{}:{}", g.id, g.commit);
+                let cached = self.status_cache.lock().unwrap().behind.get(&key).filter(|x| x.0.elapsed() < STATUS_TTL).map(|x| x.1);
+                g.behind = cached.unwrap_or_else(|| {
+                    let b = git::branch_tip(&r.path, &g.branch).ok()
+                        .and_then(|tip| git::run(&r.path, &["rev-list", "--count", &format!("{}..{tip}", g.commit)]).ok()?.parse().ok());
+                    self.status_cache.lock().unwrap().behind.insert(key, (Instant::now(), b));
+                    b
+                });
                 g.spares = Some(self.spare_count(&r, g));
                 // Its build failed when it was made: new worktrees start with incomplete build output.
                 let pre = format!("{} {}: ", r.name, g.branch);
@@ -396,7 +422,13 @@ impl Engine {
             if !locks.is_empty() {
                 s.alerts.push(format!("{}: {}", r.name, git::locks_text(&d, &locks)));
             }
-            let strays = self.strays(&r, &wts).unwrap_or_default();
+            let cached = self.status_cache.lock().unwrap().worktrees.get(&r.id).filter(|x| x.0.elapsed() < STATUS_TTL).map(|x| x.1.clone());
+            let list = cached.or_else(|| {
+                let l = git::worktrees(&r.path).ok()?;
+                self.status_cache.lock().unwrap().worktrees.insert(r.id.clone(), (Instant::now(), l.clone()));
+                Some(l)
+            });
+            let strays = list.map(|l| self.strays_from(&r, &wts, l).unwrap_or_default()).unwrap_or_default();
             if !strays.is_empty() {
                 let known: Vec<u64> = strays.iter().filter_map(|x| x.exclusive).collect();
                 let total = known.iter().sum::<u64>() as f64;

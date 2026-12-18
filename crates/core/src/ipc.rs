@@ -258,6 +258,7 @@ fn refill_later(eng: &Arc<Engine>) {
     if !eng.is_busy("spares") {
         let e = eng.clone();
         std::thread::spawn(move || {
+            crate::queue::background();
             if let Err(x) = e.refill_spares() {
                 eprintln!("spares: {x:#}");
             }
@@ -266,6 +267,7 @@ fn refill_later(eng: &Arc<Engine>) {
 }
 
 fn background(eng: &Arc<Engine>) {
+    crate::queue::background();
     // The worktree table would say "not checked yet" until the first round.
     let _ = eng.check_all(120);
     loop {
@@ -299,6 +301,21 @@ fn background(eng: &Arc<Engine>) {
 }
 
 fn dispatch(e: &Arc<Engine>, q: Request) -> Result<Value> {
+    use Request::*;
+    // Only these leave things as they are. After anything else the app should see the change at
+    // once, also if it asked for the status while the change was being made.
+    let changes = !matches!(q, Ping | Status | Logs { .. } | Metrics { .. } | RepoFor { .. } | WorktreeFor { .. } | GetConfig | SetupProgress | DriveStatus | Volumes | Inspect { .. } | Packages);
+    if changes {
+        e.forget_status_cache();
+    }
+    let res = answer(e, q);
+    if changes {
+        e.forget_status_cache();
+    }
+    res
+}
+
+fn answer(e: &Arc<Engine>, q: Request) -> Result<Value> {
     use Request::*;
     if matches!(q, Create { .. } | Remove { .. } | RemoveStray { .. } | Restore { .. } | GoldenRefresh { .. } | RepoFor { .. } | WorktreeFor { .. } | SessionEnd { .. }) {
         e.wait_online();

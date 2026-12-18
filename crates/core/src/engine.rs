@@ -48,6 +48,8 @@ pub struct Engine {
     pub(crate) health: Mutex<crate::health::Cache>,
     /// What takes the drive's space besides worktrees. Slow to measure, so the background loop does it.
     pub(crate) breakdown: Mutex<Option<crate::usage::Breakdown>>,
+    /// What `status` asked git, kept briefly: the app asks for the status every few seconds.
+    pub(crate) status_cache: Mutex<crate::gc::StatusCache>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -118,7 +120,7 @@ pub fn shell(dir: &Path, line: &str, log: &Path) -> Result<()> {
         // Claude Code sets this and a terminal doesn't. Always set it, so a build line behaves the
         // same whoever started the daemon: scripts in the repo are written as .\build.cmd
         .env("NoDefaultCurrentDirectoryInExePath", "1")
-        .creation_flags(git::CREATE_NO_WINDOW)
+        .creation_flags(git::CREATE_NO_WINDOW | crate::queue::priority_flags())
         .status()?;
     if !st.success() {
         let s = String::from_utf8_lossy(&std::fs::read(log)?).into_owned();
@@ -141,6 +143,7 @@ impl Engine {
     pub fn with_clock(clock: Box<dyn Fn() -> i64 + Send + Sync>) -> Result<Engine> {
         let cfg = Config::load()?;
         cow::set_threads(cfg.clone_threads);
+        crate::queue::set_limit(cfg.max_processes);
         Ok(Engine {
             cfg: Mutex::new(cfg),
             reg: Registry::open(&home().join("registry.db"))?,
@@ -154,6 +157,7 @@ impl Engine {
             stray_sizes: Default::default(),
             health: Default::default(),
             breakdown: Default::default(),
+            status_cache: Default::default(),
         })
     }
     pub fn now(&self) -> i64 {
@@ -165,6 +169,7 @@ impl Engine {
     pub fn set_config(&self, c: Config) -> Result<()> {
         c.save()?;
         cow::set_threads(c.clone_threads);
+        crate::queue::set_limit(c.max_processes);
         *self.cfg.lock().unwrap() = c;
         Ok(())
     }
@@ -694,8 +699,12 @@ impl Engine {
             };
         }
         t.lap("checkout");
-        for c in &s.post_create {
-            shell(dest, c, &log)?;
+        if !s.post_create.is_empty() {
+            // Many agents starting at once would otherwise each run an install or a build.
+            let _slot = self.build_slot();
+            for c in &s.post_create {
+                shell(dest, c, &log)?;
+            }
         }
         if !s.post_create.is_empty() {
             t.lap("post-create");

@@ -586,7 +586,8 @@ async function machinePage() {
     ['refresh_after_commits', 'Refresh base checkouts after (commits)', 'While you’re away, a base checkout is rebuilt once its branch is this many commits ahead of it. 0: only when you press Refresh.'],
     ...(d ? [['host_floor_gb', 'Shrink the disk file below (GB free)', `While you’re away, the disk file is shrunk at most every 6 hours, when that gives back over 5 GB. When the drive holding ${d.file} has less free than this, it is shrunk without waiting, as soon as nothing uses the Dev Drive.`]] : []),
     ['Speed', null],
-    ['max_builds', 'Builds at once', 'Base checkout builds that may run at the same time, for all repos together.'],
+    ['max_builds', 'Builds at once', 'Base checkout builds and the post-create commands of new worktrees that may run at the same time, for all repos together. The others wait their turn.'],
+    ['max_processes', 'Programs at once', `Git and pull request lookups ${APP} may run at the same time, so many worktrees don’t slow the machine down. The others wait their turn; work you are waiting for goes before background checks, which also run at low priority. 0 picks one per four processors (2 to 8).`],
     ['spare_worktrees', 'Ready-made worktrees', 'Clones of each base checkout kept ready, so a new worktree takes seconds. Each costs a little space. 0 turns it off.'],
     ['clone_threads', 'Clone threads', '0 picks one per processor. With a slow virus scanner more can help; wtm bench measures it.']];
   const fields = keys.filter(k => k[2]);
